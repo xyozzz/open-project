@@ -11,6 +11,7 @@ use engine::{CalendarId, GroupId, Project, ResourceId, Schedule, TaskId, ViewSet
 use crate::files::{self, EXTENSION, Lost, Recovery};
 use crate::chart::View;
 use crate::list::{Cell, Col, Edit, Row};
+use crate::mistakes::Mistake;
 use crate::money::Cash;
 use crate::people::{Levelling, Needs};
 use crate::text::{DATE, explain, show_links};
@@ -90,6 +91,9 @@ pub struct App {
     pub costs: Vec<f64>,
     pub spent: Vec<f64>,
     pub cash: Option<Cash>,
+    pub mistakes_open: bool,
+    /// Worked out only while its window is open.
+    pub mistakes: Option<Vec<Mistake>>,
     pub needs: Option<Needs>,
     /// The resource whose graph is on show.
     pub resource: Option<ResourceId>,
@@ -166,6 +170,8 @@ impl App {
             costs: vec![],
             spent: vec![],
             cash: None,
+            mistakes_open: false,
+            mistakes: None,
             needs: None,
             resource: None,
             levelling: None,
@@ -224,6 +230,7 @@ impl App {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
         self.needs = None;
+        self.mistakes = None;
         self.costs = engine::costs::task_costs(&self.project);
         let tasks = self.project.tasks.iter().zip(&self.costs);
         self.spent = tasks.map(|(t, cost)| engine::costs::spent(t, *cost)).collect();
@@ -594,6 +601,7 @@ impl App {
         }
         if ui.is_enabled() {
             self.tags_window(&ctx);
+            self.mistakes_window(&ctx);
         }
         self.questions(&ctx);
     }

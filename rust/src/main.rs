@@ -6,6 +6,7 @@ mod calendars;
 mod chart;
 mod files;
 mod list;
+mod mistakes;
 mod money;
 mod people;
 mod progress;

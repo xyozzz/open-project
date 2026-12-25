@@ -283,7 +283,7 @@ impl App {
         self.cell.row.min(self.anchor)..=self.cell.row.max(self.anchor)
     }
     /// Selects this many rows from the given line on, opening groups to show it.
-    fn select_line(&mut self, line: usize, count: usize) {
+    pub fn select_line(&mut self, line: usize, count: usize) {
         let lines = self.project.lines();
         let mut depth = lines[line].depth;
         for above in lines[..line].iter().rev() {
@@ -710,6 +710,10 @@ impl App {
         }
         if button(ui, !self.redo.is_empty(), "Redo", "Ctrl+Y") {
             self.step_forward();
+        }
+        ui.separator();
+        if button(ui, true, "Find mistakes", "Looks for tasks that are not linked, dates that cannot work and more") {
+            self.mistakes_open = !self.mistakes_open;
         }
     }
 

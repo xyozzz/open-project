@@ -201,6 +201,14 @@ impl App {
         }
     }
 
+    /// Moves the chart only if this time is out of sight.
+    pub fn show_time(&mut self, time: NaiveDateTime) {
+        let hidden = |c: Canvas| !c.body.x_range().shrink(20.0).contains(c.x(time));
+        if self.view.canvas.is_some_and(hidden) {
+            self.centre_on(time);
+        }
+    }
+
     /// Zooms while keeping the date at `x` where it is.
     fn zoom(&mut self, by: f32, x: Option<f32>) {
         let Some(canvas) = self.view.canvas else { return };
