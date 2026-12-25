@@ -223,6 +223,9 @@ impl App {
         Col::ALWAYS.into_iter().chain(self.project.tags.iter().map(|t| Col::Tag(t.id))).collect()
     }
     pub fn columns(&self) -> Vec<Col> {
+        if self.tab == "BIM" {
+            return vec![Col::Name, Col::Start, Col::Finish];
+        }
         if self.tab == "Allocation" && self.money {
             return vec![Col::Name, Col::Extra, Col::Cost, Col::Spent, Col::Done];
         }

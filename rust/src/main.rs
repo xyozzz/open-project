@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod building;
 mod calendars;
 mod chart;
 mod files;
@@ -39,6 +40,7 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         resources: vec![],
         currency: "£".into(),
         guess: engine::usual_guess(),
+        model: None,
     }
 }
 

@@ -9,6 +9,7 @@ eframe = { version = "0.38.1", features = ["persistence"] }
 egui_extras = { version = "0.38.1", default-features = false }
 egui_system_font_provider = "0.38.1"
 engine = { path = "engine" }
+bim = { path = "bim" }
 krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
 rfd = "0.18"
 roxmltree = "0.21.3"
@@ -20,11 +21,13 @@ ttf-parser = "0.25.1"
 egui_kittest = { version = "0.38.1", features = ["wgpu"] }
 
 [workspace]
-members = ["engine"]
-default-members = [".", "engine"]
+members = ["engine", "bim"]
+default-members = [".", "engine", "bim"]
 
 # The engine is far too slow unoptimised, even while developing.
 [profile.dev.package.engine]
+opt-level = 2
+[profile.dev.package.bim]
 opt-level = 2
 
 # So is drawing, which every test of the screens does a lot of.

@@ -50,6 +50,7 @@ enum Next {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     Open,
+    Model,
     /// Holds the suggested file name.
     Save(String),
     /// The suggested name, with the ending it must have.
@@ -60,6 +61,7 @@ pub enum Pick {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Use {
     Open,
+    Model,
     Save,
     Export(Export),
 }
@@ -124,6 +126,7 @@ pub struct App {
     pub print_open: bool,
     /// Which of the paper sizes to print on.
     pub paper: usize,
+    pub building: crate::building::Building,
     pub risk_open: bool,
     pub risk: crate::risk::Answer,
     pub mistakes_open: bool,
@@ -207,6 +210,7 @@ impl App {
             cash: None,
             print_open: false,
             paper: 1,
+            building: Default::default(),
             risk_open: false,
             risk: Default::default(),
             mistakes_open: false,
@@ -270,6 +274,7 @@ impl App {
         self.after = show_links(&self.project);
         self.needs = None;
         self.mistakes = None;
+        self.building.owners = None;
         self.risk = Default::default();
         self.costs = engine::costs::task_costs(&self.project);
         let tasks = self.project.tasks.iter().zip(&self.costs);
@@ -475,6 +480,7 @@ impl App {
         let name = |ending| file_name(&self.project.name, ending);
         let pick = match use_ {
             Use::Open => Pick::Open,
+            Use::Model => Pick::Model,
             Use::Save => Pick::Save(name(EXTENSION)),
             Use::Export(e) => Pick::Export(name(e.ending()), e.ending()),
         };
@@ -485,6 +491,10 @@ impl App {
             ctx.request_repaint();
         });
         self.picking = Some(Picking { use_, then, answer });
+    }
+
+    pub fn pick_model(&mut self, ctx: &egui::Context) {
+        self.pick(ctx, Use::Model, None);
     }
 
     fn finish_picking(&mut self, ctx: &egui::Context) {
@@ -501,6 +511,7 @@ impl App {
         let Some(mut path) = answer else { return };
         let ending = match use_ {
             Use::Open => return self.open(&path),
+            Use::Model => return self.use_model(&path),
             Use::Save => EXTENSION,
             Use::Export(e) => e.ending(),
         };
@@ -665,7 +676,7 @@ impl App {
                         }
                         "Allocation" => self.allocation_buttons(ui),
                         "Format" => self.format_buttons(ui),
-                        _ => drop(ui.weak("Coming later")),
+                        _ => self.building_buttons(ui),
                     }
                 });
                 if self.tab == "View" {
@@ -732,7 +743,9 @@ impl App {
                 .inner;
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| self.chart(ui, rows, scrolled));
+                .show(ui, |ui| {
+                    if self.tab == "BIM" { self.building_view(ui) } else { self.chart(ui, rows, scrolled) }
+                });
             if let Some(area) = graph {
                 if self.money { self.money_graph(ui, area) } else { self.resource_graph(ui, area) }
             }
@@ -954,6 +967,7 @@ fn system_picker(pick: Pick) -> Option<PathBuf> {
             .add_filter("Microsoft Project XML", &["xml"])
             .add_filter("Spreadsheet", &["csv"])
             .pick_file(),
+        Pick::Model => window.add_filter("Building model (IFC)", &["ifc"]).pick_file(),
         Pick::Save(name) => own(window).set_file_name(name).save_file(),
         Pick::Export(name, ending) => {
             window.add_filter(ending.to_uppercase(), &[ending]).set_file_name(name).save_file()
@@ -1308,6 +1322,23 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         h.render().unwrap().save(to.join("Risk.png")).unwrap();
+        let app = h.state_mut();
+        app.risk_open = false;
+        app.tab = "BIM";
+        crate::building::tests::wait_for_model(&mut h);
+        h.remove_cursor();
+        h.run_steps(3);
+        h.render().unwrap().save(to.join("Bim.png")).unwrap();
+        click(&mut h, "Show on a day");
+        let slider = |h: &mut Harness<App>, day| {
+            h.state_mut().building.show_day(day);
+            h.remove_cursor();
+            h.run_steps(3);
+        };
+        for day in [24, 45, 66] {
+            slider(&mut h, day);
+            h.render().unwrap().save(to.join(format!("Bim{day}.png"))).unwrap();
+        }
         for (name, project) in [("house", files::big_example().unwrap()), ("small", example())] {
             let app = h.state_mut();
             app.show_project(project, None);

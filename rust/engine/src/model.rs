@@ -51,6 +51,9 @@ pub struct Project {
     /// How short and long tasks could turn out, in percent, unless they say so themselves.
     #[serde(default = "usual_guess", skip_serializing_if = "is_usual_guess")]
     pub guess: (u16, u16),
+    /// The file with the 3D model of the building.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 pub fn usual_guess() -> (u16, u16) {
@@ -196,6 +199,9 @@ pub struct Task {
     /// The shortest and longest it could take, in working minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<(u32, u32)>,
+    /// The parts of the 3D model that this task builds, by their own numbers in the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
 }
 
 /// What has really happened. Once a task has started, links no longer move it.
@@ -238,6 +244,7 @@ impl Task {
             cost: 0.0,
             spent: None,
             range: None,
+            parts: vec![],
         }
     }
 
