@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stro
 use engine::{Constraint, Link, LinkKind, Split, TaskId, Time};
 
 use crate::app::App;
-use crate::list::{Cell, Col, HEADER, ROW};
+use crate::list::{Col, HEADER, ROW};
 
 const NORMAL: Color32 = Color32::from_rgb(70, 130, 200);
 const CRITICAL: Color32 = Color32::from_rgb(210, 70, 60);
@@ -181,8 +181,12 @@ impl App {
         ui.weak("Drag the chart to move it. Ctrl+wheel zooms, Shift+wheel goes sideways. Right-click a bar for more");
     }
 
+    fn task_at(&self, row: usize) -> Option<&engine::Task> {
+        self.project.tasks.get(self.task_on(row)?)
+    }
+
     pub fn dates_of(&self, row: usize) -> Option<&engine::TaskDates> {
-        self.result.as_ref().ok()?.tasks.get(&self.project.tasks.get(row)?.id)
+        self.result.as_ref().ok()?.tasks.get(&self.task_at(row)?.id)
     }
 
     fn centre_on(&mut self, time: NaiveDateTime) {
@@ -274,17 +278,20 @@ impl App {
             self.draw_handles(ui, &canvas, pos);
         }
 
-        let count = self.project.tasks.len();
+        let count = self.rows.len();
         let row_at = |p: Pos2| canvas.row(p.y).filter(|r| body.contains(p) && *r < count);
         let hovered = response.hover_pos().filter(|_| !response.dragged());
         if let Some(row) = hovered.and_then(|p| self.bar_at(&canvas, p)) {
-            let task = &self.project.tasks[row];
-            if let Some(d) = self.dates_of(row) {
+            let name = match (self.task_at(row), self.group_on(row)) {
+                (Some(t), _) => &t.name,
+                (_, Some(g)) => &g.name,
+                _ => "",
+            };
+            if let Some((start, finish)) = self.span(row) {
                 let text = format!(
-                    "{}\n{} to {}",
-                    task.name,
-                    d.start.format("%a %d/%m/%Y %H:%M"),
-                    d.finish.format("%a %d/%m/%Y %H:%M"),
+                    "{name}\n{} to {}",
+                    start.format("%a %d/%m/%Y %H:%M"),
+                    finish.format("%a %d/%m/%Y %H:%M"),
                 );
                 response.clone().on_hover_text_at_pointer(text);
             }
@@ -293,7 +300,7 @@ impl App {
             && let Some(row) = response.interact_pointer_pos().and_then(row_at)
         {
             self.finish_edit();
-            self.cell = Cell { row, col: Col::Name };
+            self.select(row, Col::Name);
             self.focus_list(ui.ctx());
         }
         if response.secondary_clicked() {
@@ -301,7 +308,7 @@ impl App {
             self.view.menu = at.and_then(|p| Some((row_at(p)?, canvas.midnight(p.x))));
             if let Some((row, _)) = self.view.menu {
                 self.finish_edit();
-                self.cell = Cell { row, col: Col::Name };
+                self.select(row, Col::Name);
             }
         }
         if let Some((row, date)) = self.view.menu {
@@ -310,39 +317,37 @@ impl App {
     }
 
     fn bar_menu(&mut self, ui: &mut egui::Ui, row: usize, date: NaiveDate) {
-        if row >= self.project.tasks.len() {
-            return;
+        if let (Some(place), Some(task)) = (self.task_on(row), self.task_at(row)) {
+            let (id, constraint, is_split) = (task.id, task.constraint, task_is_split(task));
+            let item = |ui: &mut egui::Ui, on: bool, text: &str| {
+                ui.add_enabled(on, egui::Button::new(text)).clicked()
+            };
+            let split = self.split_at(row, date);
+            let text = format!("Split at {}", date.format("%a %d/%m/%Y"));
+            if item(ui, split.is_some(), &text) {
+                self.try_edit(|p| p.tasks[place].splits = split.unwrap_or_default());
+            }
+            if item(ui, is_split, "Join the pieces") {
+                self.try_edit(|p| p.tasks[place].splits.clear());
+            }
+            if item(ui, constraint != Constraint::Asap, "Let it start as soon as it can") {
+                self.try_edit(|p| p.tasks[place].constraint = Constraint::Asap);
+            }
+            let linked = self.project.links.iter().any(|l| l.from == id || l.to == id);
+            if item(ui, linked, "Remove its links") {
+                self.try_edit(|p| p.links.retain(|l| l.from != id && l.to != id));
+            }
+            ui.separator();
         }
-        let split = self.split_at(row, date);
-        let text = format!("Split at {}", date.format("%a %d/%m/%Y"));
-        if ui.add_enabled(split.is_some(), egui::Button::new(text)).clicked()
-            && let Some(split) = &split
-        {
-            self.try_edit(|p| p.tasks[row].splits = split.clone());
-        }
-        let pieces = task_is_split(&self.project.tasks[row]);
-        if ui.add_enabled(pieces, egui::Button::new("Join the pieces")).clicked() {
-            self.try_edit(|p| p.tasks[row].splits.clear());
-        }
-        let held = self.project.tasks[row].constraint != Constraint::Asap;
-        if ui.add_enabled(held, egui::Button::new("Let it start as soon as it can")).clicked() {
-            self.try_edit(|p| p.tasks[row].constraint = Constraint::Asap);
-        }
-        let id = self.project.tasks[row].id;
-        let linked = self.project.links.iter().any(|l| l.from == id || l.to == id);
-        if ui.add_enabled(linked, egui::Button::new("Remove its links")).clicked() {
-            self.try_edit(|p| p.links.retain(|l| l.from != id && l.to != id));
-        }
-        ui.separator();
-        if ui.button("Delete task").clicked() {
-            self.cell.row = row;
+        if ui.button("Delete").clicked() {
+            self.select(row, Col::Name);
             self.delete_task();
         }
     }
 
     /// The task's pauses with a new one-day pause that starts at the end of the day before.
     fn split_at(&self, row: usize, date: NaiveDate) -> Option<Vec<Split>> {
-        let task = self.project.tasks.get(row)?;
+        let task = self.task_at(row)?;
         let calendar = self.project.calendar(task.calendar)?;
         let time = date.and_time(NaiveTime::MIN);
         // The work done by then is what every piece has done, without the pauses.
@@ -368,6 +373,7 @@ impl App {
     /// What a press here would take hold of.
     fn what_is_at(&self, canvas: &Canvas, pos: Pos2) -> Option<Drag> {
         let row = canvas.row(pos.y).filter(|_| canvas.body.contains(pos))?;
+        self.task_on(row)?; // a group's dates come from its tasks
         let bar = self.bar(canvas, row)?;
         for from_finish in [false, true] {
             if handle(bar, from_finish).distance(pos) <= 6.0 {
@@ -377,7 +383,7 @@ impl App {
         if (pos.y - bar.center().y).abs() > HALF + 2.0 {
             return None;
         }
-        if self.project.tasks[row].duration > 0 {
+        if self.task_at(row)?.duration > 0 {
             let edge = bar.right() - (bar.width() / 3.0).min(6.0)..=bar.right() + 3.0;
             if edge.contains(&pos.x) {
                 return Some(Drag::Resize { row });
@@ -407,6 +413,7 @@ impl App {
     /// Where a link dropped here would arrive: the row, and whether at its finish.
     fn link_target(&self, canvas: &Canvas, row: usize, pos: Pos2) -> Option<(usize, bool)> {
         let target = canvas.row(pos.y).filter(|r| *r != row && canvas.body.contains(pos))?;
+        self.task_on(target)?;
         let bar = self.bar(canvas, target)?;
         let near = bar.expand2(vec2(16.0, ROW / 2.0)).contains(pos);
         near.then_some((target, bar.width() > 20.0 && pos.x > bar.center().x))
@@ -414,6 +421,10 @@ impl App {
 
     fn drop_at(&mut self, canvas: &Canvas, drag: Drag, pos: Pos2) {
         let date = self.drag_date(canvas, drag, pos);
+        let (Drag::Move { row, .. } | Drag::Resize { row } | Drag::Link { row, .. }) = drag else {
+            return;
+        };
+        let Some(place) = self.task_on(row) else { return };
         match (drag, date) {
             (Drag::Move { row, piece: 0, .. }, Some(date)) => {
                 if self.dates_of(row).is_some_and(|d| d.start.date() != date)
@@ -424,7 +435,7 @@ impl App {
             }
             (Drag::Move { row, piece, .. }, Some(date)) => {
                 let before = self.pieces(row)[piece - 1].1;
-                let task = &self.project.tasks[row];
+                let task = &self.project.tasks[place];
                 let Some(calendar) = self.project.calendar(task.calendar) else { return };
                 let gap = calendar.work_between(before, date.and_time(NaiveTime::MIN)).max(0) as u32;
                 let mut splits: Vec<Split> = task.splits_in_use().collect();
@@ -434,11 +445,11 @@ impl App {
                 } else {
                     splits[piece - 1].gap = gap;
                 }
-                self.try_edit(|p| p.tasks[row].splits = splits);
+                self.try_edit(|p| p.tasks[place].splits = splits);
             }
             (Drag::Resize { row }, Some(date)) => {
                 let Some(&(start, finish)) = self.pieces(row).last() else { return };
-                let task = &self.project.tasks[row];
+                let task = &self.project.tasks[place];
                 let Some(calendar) = self.project.calendar(task.calendar) else { return };
                 if finish.date().succ_opt() == Some(date) {
                     return; // still the same day
@@ -446,7 +457,7 @@ impl App {
                 let done = task.splits_in_use().last().map_or(0, |s| s.after);
                 let work = calendar.work_between(start, date.and_time(NaiveTime::MIN)) as u32;
                 let least = calendar.day_minutes.max(1);
-                self.try_edit(|p| p.tasks[row].duration = done + if work == 0 { least } else { work });
+                self.try_edit(|p| p.tasks[place].duration = done + if work == 0 { least } else { work });
             }
             (Drag::Link { row, from_finish }, _) => {
                 let Some((target, at_finish)) = self.link_target(canvas, row, pos) else { return };
@@ -456,7 +467,8 @@ impl App {
                     (true, true) => LinkKind::FinishToFinish,
                     (false, true) => LinkKind::StartToFinish,
                 };
-                let (from, to) = (self.project.tasks[row].id, self.project.tasks[target].id);
+                let Some(to) = self.task_at(target).map(|t| t.id) else { return };
+                let from = self.project.tasks[place].id;
                 self.try_edit(|p| p.links.push(Link::new(from, to, kind)));
             }
             _ => {}
@@ -505,15 +517,16 @@ impl App {
                 painter.line_segment([handle(bar, from_finish), pos], outline);
                 if let Some((target, at_finish)) = self.link_target(canvas, row, pos)
                     && let Some(bar) = self.bar(canvas, target)
+                    && let (Some(from), Some(to)) = (self.task_at(row), self.task_at(target))
                 {
                     painter.rect_stroke(bar.expand(1.0), 2.0, outline, egui::StrokeKind::Outside);
                     let words = |finish| if finish { "finish" } else { "start" };
                     let text = format!(
                         "{} of \"{}\" to {} of \"{}\"",
                         words(from_finish),
-                        self.project.tasks[row].name,
+                        from.name,
                         words(at_finish),
-                        self.project.tasks[target].name
+                        to.name
                     );
                     label(pos.x + 12.0, pos.y, text);
                 }
@@ -526,7 +539,7 @@ impl App {
     fn draw_handles(&self, ui: &egui::Ui, canvas: &Canvas, pos: Pos2) {
         let Some(row) = canvas.row(pos.y).filter(|_| canvas.body.contains(pos)) else { return };
         let Some(bar) = self.bar(canvas, row) else { return };
-        if !bar.expand2(vec2(24.0, HALF)).contains(pos) {
+        if self.task_on(row).is_none() || !bar.expand2(vec2(24.0, HALF)).contains(pos) {
             return;
         }
         let painter = ui.painter_at(canvas.body);
@@ -544,17 +557,26 @@ impl App {
     fn pan(&mut self, by: egui::Vec2, scrolled: f32, height: f32) {
         self.view.left -= by.x as f64 / self.view.scale as f64;
         if by.y != 0.0 {
-            let most = ((self.project.tasks.len() + 1) as f32 * ROW - height).max(0.0);
+            let most = ((self.rows.len() + 1) as f32 * ROW - height).max(0.0);
             self.view.scroll_to = Some((scrolled - by.y).clamp(0.0, most));
         }
     }
 
+    /// When the task or group on this row starts and finishes.
+    fn span(&self, row: usize) -> Option<(Time, Time)> {
+        if let Some(group) = self.group_on(row) {
+            let dates = self.result.as_ref().ok()?.groups.get(&group.id)?;
+            return Some((dates.start, dates.finish));
+        }
+        self.dates_of(row).map(|d| (d.start, d.finish))
+    }
+
     /// The bar or milestone on the screen for a row.
     fn bar(&self, canvas: &Canvas, row: usize) -> Option<Rect> {
-        let dates = self.dates_of(row)?;
-        let (from, to) = (canvas.x(dates.start), canvas.x(dates.finish));
+        let (start, finish) = self.span(row)?;
+        let (from, to) = (canvas.x(start), canvas.x(finish));
         let y = canvas.y(row);
-        Some(if self.project.tasks[row].duration == 0 {
+        Some(if self.task_at(row).is_some_and(|t| t.duration == 0) {
             Rect::from_center_size(pos2(from, y), vec2(2.0 * HALF, 2.0 * HALF))
         } else {
             // Zoomed far out, a bar must still be visible.
@@ -574,7 +596,7 @@ impl App {
         let line = visuals.widgets.noninteractive.bg_stroke;
         let (from, to) = (canvas.time(body.left()).date(), canvas.time(body.right()).date());
         let painter = ui.painter_at(body);
-        let count = self.project.tasks.len();
+        let count = self.rows.len();
 
         // Days off.
         let calendar = self.project.calendars.iter().find(|c| c.0 == self.project.default_calendar);
@@ -658,9 +680,29 @@ impl App {
         }
 
         for row in first..=last {
-            let (Some(bar), Some(task)) = (self.bar(canvas, row), self.project.tasks.get(row)) else {
-                continue;
+            let Some(bar) = self.bar(canvas, row) else { continue };
+            let name = |text: &str| {
+                painter.text(
+                    pos2(bar.right() + 18.0, bar.center().y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(12.0),
+                    visuals.text_color(),
+                );
             };
+            if let Some(group) = self.group_on(row) {
+                // A bracket over what is inside.
+                let (l, r, top) = (bar.left(), bar.right(), bar.top());
+                let colour = Color32::from_gray(70);
+                painter.rect_filled(Rect::from_x_y_ranges(l..=r, top..=top + 5.0), 0.0, colour);
+                for (x, inward) in [(l, 5.0), (r, -5.0)] {
+                    let tip = vec![pos2(x, top), pos2(x + inward, top + 5.0), pos2(x, top + 11.0)];
+                    painter.add(Shape::convex_polygon(tip, colour, Stroke::NONE));
+                }
+                name(&group.name);
+                continue;
+            }
+            let Some(task) = self.task_at(row) else { continue };
             let colour = if critical(task.id) { CRITICAL } else { NORMAL };
             if task.duration == 0 {
                 let (c, r) = (bar.center(), HALF + 1.0);
@@ -684,13 +726,7 @@ impl App {
                     painter.rect_filled(piece, 2.0, colour);
                 }
             }
-            painter.text(
-                pos2(bar.right() + 18.0, bar.center().y),
-                Align2::LEFT_CENTER,
-                &task.name,
-                FontId::proportional(12.0),
-                visuals.text_color(),
-            );
+            name(&task.name);
         }
     }
 }
@@ -970,5 +1006,66 @@ mod tests {
         h.get_by_label_contains("Split at").click();
         h.run_steps(5);
         assert_eq!(h.state().pieces(1).len(), 2);
+    }
+
+    #[test]
+    fn random_mouse_moves_never_break_the_project() {
+        let dir = TempDir::new("chart-random");
+        let mut random = crate::text::tests::Random(11);
+        let mut h = house(&dir);
+        h.state_mut().select(1, Col::Name);
+        h.state_mut().anchor = 2;
+        h.state_mut().new_group();
+        h.state_mut().finish_edit();
+        let mut edits = 0;
+        for _ in 0..500 {
+            // Mostly on bars and their dots, as that is where things happen.
+            let place = |h: &Harness<App>, random: &mut crate::text::tests::Random| {
+                let body = canvas(h).body;
+                let any = pos2(
+                    body.left() + random.below(body.width() as usize) as f32,
+                    body.top() + random.below(body.height() as usize) as f32,
+                );
+                let rows = h.state().rows.len();
+                let bar = h.state().bar(&canvas(h), random.below(rows.max(1)));
+                match (bar, random.below(5)) {
+                    (Some(b), 0) => handle(b, true),
+                    (Some(b), 1) => handle(b, false),
+                    (Some(b), 2) => b.right_center() - vec2(2.0, 0.0),
+                    (Some(b), 3) => b.left_center() + vec2(b.width() * 0.4, 0.0),
+                    _ => any,
+                }
+            };
+            let (from, to) = (place(&h, &mut random), place(&h, &mut random));
+            let to = if random.below(2) == 0 { pos2(to.x, from.y) } else { to };
+            match random.below(10) {
+                0 => h.state_mut().step_back(),
+                1 => h.state_mut().view.fit = true,
+                2 => {
+                    // What the right-click menu does.
+                    let row = random.below(h.state().rows.len());
+                    let date = canvas(&h).midnight(from.x);
+                    let app = h.state_mut();
+                    if let (Some(place), Some(splits)) = (app.task_on(row), app.split_at(row, date)) {
+                        app.edit(|p| p.tasks[place].splits = splits).unwrap();
+                    }
+                }
+                _ => drag(&mut h, |_| (from, to)),
+            }
+            h.step();
+            let app = h.state();
+            edits += app.unsaved as usize;
+            assert_eq!(app.result, engine::schedule(&app.project));
+            assert!(app.result.is_ok(), "{:?}", app.result);
+            assert_eq!(app.project.tasks.len(), 6, "dragging never adds or removes tasks");
+            let mut tidied = app.project.clone();
+            tidied.tidy();
+            assert_eq!(tidied, app.project);
+            for t in app.project.tasks.iter().filter(|t| t.name != "Handover") {
+                assert!(t.duration > 0, "a task cannot be dragged into a milestone");
+                assert_eq!(t.splits, t.splits_in_use().collect::<Vec<_>>());
+            }
+        }
+        assert!(edits > 50 && !h.state().project.links.is_empty());
     }
 }

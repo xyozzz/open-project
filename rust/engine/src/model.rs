@@ -3,7 +3,7 @@ use std::fmt;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::Calendar;
+use crate::{Calendar, Item};
 
 /// Local wall-clock time on site, to the minute. Clock changes are ignored.
 pub type Time = NaiveDateTime;
@@ -27,6 +27,9 @@ pub struct Project {
     pub groups: Vec<Group>,
     pub tasks: Vec<Task>,
     pub links: Vec<Link>,
+    /// The order of tasks and groups together. Use `lines` and `set_lines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outline: Vec<Item>,
 }
 
 impl Project {

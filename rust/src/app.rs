@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -5,12 +6,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, ViewportCommand};
-use engine::{Project, Schedule};
+use engine::{GroupId, Project, Schedule};
 
 use crate::files::{self, EXTENSION, Lost, Recovery};
 use crate::chart::View;
-use crate::list::{Cell, Col, Edit};
-use crate::text::{DATE, explain, link_rows, read_date, show_links};
+use crate::list::{Cell, Col, Edit, Row};
+use crate::text::{DATE, explain, read_date, show_links};
 use crate::{example, new_project};
 
 const TABS: [&str; 6] = ["Home", "View", "Project", "Allocation", "BIM", "Format"];
@@ -61,7 +62,10 @@ pub struct App {
     pub result: Result<Schedule, engine::Error>,
     /// The "Comes after" text of each task.
     pub after: Vec<String>,
-    /// The rows each link joins.
+    /// The lines on show: tasks and groups, without what is inside closed groups.
+    pub rows: Vec<Row>,
+    pub closed: HashSet<GroupId>,
+    /// The rows each link joins, unless one is not on show.
     pub link_rows: Vec<Option<(usize, usize)>>,
     pub view: View,
     pub undo: Vec<Project>,
@@ -70,6 +74,8 @@ pub struct App {
     typing_in: Option<&'static str>,
 
     pub cell: Cell,
+    /// The other end of the selected rows. Usually the same row as `cell`.
+    pub anchor: usize,
     pub editing: Option<Edit>,
     /// Bring the selected row into view.
     pub scroll: bool,
@@ -113,6 +119,9 @@ impl App {
             result: Err(engine::Error::DateOutOfRange), // replaced just below
             after: vec![],
             link_rows: vec![],
+            rows: vec![],
+            closed: HashSet::new(),
+            anchor: 0,
             view: View::default(),
             undo: vec![],
             redo: vec![],
@@ -142,13 +151,15 @@ impl App {
         app
     }
 
-    fn show_project(&mut self, project: Project, path: Option<PathBuf>) {
+    fn show_project(&mut self, mut project: Project, path: Option<PathBuf>) {
+        project.tidy();
+        self.closed.clear();
         self.result = engine::schedule(&project);
         self.project = project;
         self.refresh();
         self.undo.clear();
         self.redo.clear();
-        self.cell = Cell { row: 0, col: Col::Name };
+        self.select(0, Col::Name);
         self.scroll = true;
         self.notice = None;
         self.view.fit = true;
@@ -161,7 +172,7 @@ impl App {
     fn refresh(&mut self) {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
-        self.link_rows = link_rows(&self.project);
+        self.refresh_rows();
         self.view.drag = None;
         self.editing = None;
         self.typing_in = None;
@@ -180,6 +191,7 @@ impl App {
     pub fn edit(&mut self, change: impl FnOnce(&mut Project)) -> Result<(), String> {
         let mut project = self.project.clone();
         change(&mut project);
+        project.tidy();
         if project == self.project {
             return Ok(());
         }
@@ -729,7 +741,7 @@ pub mod tests {
     }
     pub fn menu(h: &mut Harness<App>, item: &str) {
         click(h, "File");
-        h.get_by(|n| n.label().is_some_and(|l| l.starts_with(item) && l != "New task")).click();
+        h.get_by(|n| n.label().is_some_and(|l| l.starts_with(item) && !["New task", "New group"].contains(&l.as_str()))).click();
         h.run_steps(4);
     }
     /// Makes the file window answer straight away.
@@ -939,10 +951,65 @@ pub mod tests {
             h.remove_cursor();
             if tab == "View" {
                 let app = h.state_mut();
+                app.select(1, Col::Name);
+                app.anchor = 3;
+                app.new_group();
+                app.finish_edit();
+                app.select(5, Col::Name);
                 app.edit(|p| p.tasks[1].splits = vec![engine::Split { after: 960, gap: 960 }]).unwrap();
             }
             h.run_steps(5);
             h.render().unwrap().save(to.join(format!("{tab}.png"))).unwrap();
         }
+    }
+
+    /// Prints the times; the limits are loose, as other work slows the computer down.
+    #[test]
+    fn speed_10_000_tasks_in_groups() {
+        use engine::{Group, Item, Line, Link, LinkKind, Task, TaskId};
+        let dir = TempDir::new("ui-speed");
+        let mut h = start(&dir);
+        h.state_mut()
+            .edit(|p| {
+                let mut lines = vec![];
+                for i in 0..10_000_u64 {
+                    if i % 20 == 0 {
+                        p.groups.push(Group { id: GroupId(i), name: format!("Area {i}"), parent: None });
+                        lines.push(Line { item: Item::Group(GroupId(i)), depth: 0 });
+                    }
+                    p.tasks.push(Task::new(TaskId(i), format!("Job {i}"), 960));
+                    lines.push(Line { item: Item::Task(TaskId(i)), depth: 1 });
+                    for back in [1, 20, 45].into_iter().filter(|b| *b <= i && i % 200 != 0) {
+                        p.links.push(Link::new(TaskId(i - back), TaskId(i), LinkKind::FinishToStart));
+                    }
+                }
+                p.set_lines(&lines);
+            })
+            .unwrap();
+        h.run_steps(5);
+        let mut time = |what: &str, limit: u64, act: &mut dyn FnMut(&mut Harness<App>)| {
+            let began = Instant::now();
+            for _ in 0..5 {
+                act(&mut h);
+            }
+            let took = began.elapsed() / 5;
+            println!("{what}: {took:?}");
+            assert!(took < Duration::from_millis(limit), "{what} took {took:?}");
+        };
+        let mut days = 960;
+        time("one edit", 500, &mut |h| {
+            days += 480;
+            h.state_mut().edit(|p| p.tasks[5].duration = days).unwrap();
+        });
+        time("moving a line", 500, &mut |h| h.state_mut().move_task(true));
+        time("one frame", 250, &mut |h| h.step());
+        time("one frame of the whole job", 250, &mut |h| {
+            h.state_mut().view.fit = true;
+            h.step();
+        });
+        time("recovery copy", 1500, &mut |h| {
+            let app = h.state();
+            app.recovery.as_ref().unwrap().write(None, &app.project).unwrap();
+        });
     }
 }

@@ -3,11 +3,12 @@
 use chrono::NaiveTime;
 use eframe::egui::{self, Color32, Event, EventFilter, Key, Modifiers, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
-use engine::{Constraint, Driver, Project, Task, TaskId, Warning};
+use engine::outline::{end_of, move_down, move_in, move_out, move_up};
+use engine::{Constraint, Driver, Group, GroupId, Item, Line, Project, Task, TaskId, Warning};
 
 use crate::app::App;
 use crate::text::{
-    DATE, Units, explain, read_date, read_duration, read_links, show_duration,
+    DATE, Units, explain, link_tasks, read_date, read_duration, read_links, show_duration,
 };
 
 pub const ROW: f32 = 24.0;
@@ -60,6 +61,17 @@ pub struct Cell {
     pub col: Col,
 }
 
+/// A line of the list that is on show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    pub item: Item,
+    pub depth: usize,
+    /// Its place among all the lines, with those that are not on show.
+    pub line: usize,
+    /// Its place among the tasks, if it is one. Its number is one more than this.
+    pub task: Option<usize>,
+}
+
 pub struct Edit {
     text: String,
     original: String,
@@ -98,46 +110,165 @@ fn constraint_help(constraint: Constraint) -> Option<String> {
 }
 
 impl App {
+    /// Works out which lines are on show.
+    pub fn refresh_rows(&mut self) {
+        let lines = self.project.lines();
+        self.rows.clear();
+        let mut shown_at = vec![None; self.project.tasks.len()];
+        let (mut tasks, mut skip_to) = (0, 0);
+        for (i, line) in lines.iter().enumerate() {
+            let task = matches!(line.item, Item::Task(_)).then_some(tasks);
+            tasks += task.is_some() as usize;
+            if i < skip_to {
+                continue;
+            }
+            if let Some(task) = task {
+                shown_at[task] = Some(self.rows.len());
+            }
+            self.rows.push(Row { item: line.item, depth: line.depth, line: i, task });
+            if matches!(line.item, Item::Group(id) if self.closed.contains(&id)) {
+                skip_to = end_of(&lines, i);
+            }
+        }
+        self.link_rows = link_tasks(&self.project)
+            .into_iter()
+            .map(|link| link.and_then(|(a, b)| Some((shown_at[a]?, shown_at[b]?))))
+            .collect();
+    }
+
+    /// The place among the tasks of the task on this row.
+    pub fn task_on(&self, row: usize) -> Option<usize> {
+        self.rows.get(row)?.task
+    }
+    pub fn group_on(&self, row: usize) -> Option<&Group> {
+        let Item::Group(id) = self.rows.get(row)?.item else { return None };
+        self.project.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn select(&mut self, row: usize, col: Col) {
+        self.cell = Cell { row, col };
+        self.anchor = row;
+    }
+    fn selected(&self) -> std::ops::RangeInclusive<usize> {
+        self.cell.row.min(self.anchor)..=self.cell.row.max(self.anchor)
+    }
+    /// Selects this many rows from the given line on, opening groups to show it.
+    fn select_line(&mut self, line: usize, count: usize) {
+        let lines = self.project.lines();
+        let mut depth = lines[line].depth;
+        for above in lines[..line].iter().rev() {
+            if above.depth < depth {
+                depth = above.depth;
+                if let Item::Group(id) = above.item {
+                    self.closed.remove(&id);
+                }
+            }
+        }
+        self.refresh_rows();
+        if let Some(row) = self.rows.iter().position(|r| r.line == line) {
+            self.cell.row = row;
+            self.anchor = (row + count).saturating_sub(1).min(self.rows.len() - 1);
+            self.scroll = true;
+        }
+    }
+
+    pub fn toggle_group(&mut self, id: GroupId) {
+        self.finish_edit();
+        if !self.closed.remove(&id) {
+            self.closed.insert(id);
+        }
+        let item = self.rows.get(self.cell.row).map(|r| r.item);
+        self.refresh_rows();
+        // Stay on the same line, or go to the group that now hides it.
+        let same = self.rows.iter().position(|r| Some(r.item) == item);
+        let row = same.or_else(|| self.rows.iter().position(|r| r.item == Item::Group(id)));
+        self.select(row.unwrap_or(0), self.cell.col);
+    }
+
     fn cell_text(&self, row: usize, col: Col) -> String {
-        let Some(task) = self.project.tasks.get(row) else { return String::new() };
+        if let Some(group) = self.group_on(row) {
+            let schedule = self.result.as_ref().ok();
+            let dates = schedule.and_then(|s| s.groups.get(&group.id));
+            let units = Units::of(&self.project, None);
+            return match (col, dates) {
+                (Col::Name, _) => group.name.clone(),
+                (Col::Duration, Some(d)) => {
+                    let work = self.project.calendar(None).map(|c| c.work_between(d.start, d.finish));
+                    show_duration(work.unwrap_or(0), units)
+                }
+                (Col::Start, Some(d)) => d.start.format(DATE).to_string(),
+                (Col::Finish, Some(d)) => d.finish.format(DATE).to_string(),
+                (Col::Spare, Some(d)) => show_duration(d.total_float, units),
+                _ => String::new(),
+            };
+        }
+        let Some(place) = self.task_on(row) else { return String::new() };
+        let task = &self.project.tasks[place];
         let units = Units::of(&self.project, task.calendar);
-        let dates = self.result.as_ref().ok().and_then(|s| s.tasks.get(&task.id));
+        let dates = self.dates_of(row);
         match col {
             Col::Name => task.name.clone(),
             Col::Duration => show_duration(task.duration as i64, units),
-            Col::After => self.after[row].clone(),
+            Col::After => self.after[place].clone(),
             Col::Start => dates.map(|d| d.start.format(DATE).to_string()).unwrap_or_default(),
             Col::Finish => dates.map(|d| d.finish.format(DATE).to_string()).unwrap_or_default(),
             Col::Spare => dates.map(|d| show_duration(d.total_float, units)).unwrap_or_default(),
         }
     }
 
+    /// Adds a task before the line at `line`, or at the end.
+    fn add_task(&mut self, name: &str, line: Option<usize>) -> Result<(), String> {
+        let task = new_task(&self.project, name);
+        let mut lines = self.project.lines();
+        let at = line.unwrap_or(lines.len());
+        let depth = match (line, lines.last()) {
+            (Some(at), _) => lines[at].depth,
+            (None, Some(Line { item: Item::Group(_), depth })) => depth + 1,
+            (None, Some(last)) => last.depth,
+            (None, None) => 0,
+        };
+        lines.insert(at, Line { item: Item::Task(task.id), depth });
+        self.edit(|p| {
+            p.tasks.push(task);
+            p.set_lines(&lines);
+        })?;
+        self.select_line(at, 1);
+        Ok(())
+    }
+
     fn set_cell(&mut self, row: usize, col: Col, text: &str) -> Result<(), String> {
         let text = text.trim();
-        let Some(task) = self.project.tasks.get(row) else {
+        if let Some(id) = self.group_on(row).map(|g| g.id) {
             if text.is_empty() {
-                return Ok(());
+                return Err("A group needs a name".into());
             }
-            let task = new_task(&self.project, text);
-            return self.edit(|p| p.tasks.push(task));
+            return self.edit(|p| {
+                for g in p.groups.iter_mut().filter(|g| g.id == id) {
+                    g.name = text.into();
+                }
+            });
+        }
+        let Some(place) = self.task_on(row) else {
+            return if text.is_empty() { Ok(()) } else { self.add_task(text, None) };
         };
+        let task = &self.project.tasks[place];
         match col {
             Col::Name if text.is_empty() => Err("A task needs a name".into()),
-            Col::Name => self.edit(|p| p.tasks[row].name = text.into()),
+            Col::Name => self.edit(|p| p.tasks[place].name = text.into()),
             Col::Duration => {
                 let duration = read_duration(text, Units::of(&self.project, task.calendar))
                     .ok_or("Type a length like 5d, 2w, 4h or 1d 4h")?;
-                self.edit(|p| p.tasks[row].duration = duration)
+                self.edit(|p| p.tasks[place].duration = duration)
             }
             Col::Start if text.is_empty() => {
-                self.edit(|p| p.tasks[row].constraint = Constraint::Asap)
+                self.edit(|p| p.tasks[place].constraint = Constraint::Asap)
             }
             Col::Start => {
                 let date = read_date(text).ok_or("Use day/month/year, like 25/12/2026")?;
                 self.set_start(row, date)
             }
             Col::After => {
-                let (id, links) = (task.id, read_links(&self.project, row, text)?);
+                let (id, links) = (task.id, read_links(&self.project, place, text)?);
                 self.edit(|p| {
                     p.links.retain(|l| l.to != id);
                     p.links.extend(links);
@@ -148,19 +279,20 @@ impl App {
     }
 
     pub fn set_start(&mut self, row: usize, date: chrono::NaiveDate) -> Result<(), String> {
-        let constraint = match self.project.tasks[row].constraint {
+        let Some(place) = self.task_on(row) else { return Ok(()) };
+        let constraint = match self.project.tasks[place].constraint {
             Constraint::MustStart(t) => Constraint::MustStart(date.and_time(t.time())),
             // Midnight, so that it works whatever time the calendar's day starts.
             _ => Constraint::StartNoEarlier(date.and_time(NaiveTime::MIN)),
         };
-        self.edit(|p| p.tasks[row].constraint = constraint)?;
+        self.edit(|p| p.tasks[place].constraint = constraint)?;
         self.notice = self.why_not_on(row, date);
         Ok(())
     }
 
     /// Explains a start date that is not the one asked for.
     fn why_not_on(&self, row: usize, asked: chrono::NaiveDate) -> Option<String> {
-        let task = &self.project.tasks[row];
+        let task = &self.project.tasks[self.task_on(row)?];
         let dates = self.result.as_ref().ok()?.tasks.get(&task.id)?;
         if dates.start.date() == asked {
             return None;
@@ -177,10 +309,12 @@ impl App {
     }
 
     fn begin_edit(&mut self, text: Option<String>) {
-        if self.cell.row >= self.project.tasks.len() {
-            self.cell = Cell { row: self.project.tasks.len(), col: Col::Name };
+        if self.cell.row >= self.rows.len() {
+            self.cell = Cell { row: self.rows.len(), col: Col::Name };
         }
-        if !self.cell.col.can_edit() {
+        self.anchor = self.cell.row;
+        let group = self.group_on(self.cell.row).is_some();
+        if !self.cell.col.can_edit() || group && self.cell.col != Col::Name {
             return;
         }
         let original = self.cell_text(self.cell.row, self.cell.col);
@@ -221,58 +355,125 @@ impl App {
 
     pub fn insert_task(&mut self) {
         self.finish_edit();
-        let row = self.cell.row;
         self.cell.col = Col::Name;
-        if row < self.project.tasks.len() {
-            let task = new_task(&self.project, "New task");
-            self.try_edit(|p| p.tasks.insert(row, task));
+        let line = self.rows.get(self.cell.row).map(|r| r.line);
+        if line.is_some()
+            && let Err(e) = self.add_task("New task", line)
+        {
+            self.notice = Some(e);
+            return;
         }
+        self.begin_naming("New task");
+    }
+
+    /// Opens an empty box. Left empty, nothing changes and the line keeps the name it has.
+    fn begin_naming(&mut self, hint: &'static str) {
         self.begin_edit(None);
         if let Some(edit) = &mut self.editing {
-            // Left empty, nothing changes and the task keeps this name.
             edit.text.clear();
             edit.original.clear();
-            edit.hint = "New task";
+            edit.hint = hint;
         }
+    }
+
+    /// The selected lines with everything inside them.
+    fn selected_lines(&self, lines: &[Line]) -> Option<(usize, usize)> {
+        let rows = self.selected();
+        let first = self.rows.get(*rows.start())?.line;
+        let last = self.rows.get((*rows.end()).min(self.rows.len().checked_sub(1)?))?.line;
+        Some((first, end_of(lines, last)))
     }
 
     pub fn delete_task(&mut self) {
         self.finish_edit();
-        let row = self.cell.row;
-        let Some(id) = self.project.tasks.get(row).map(|t| t.id) else { return };
-        self.try_edit(|p| {
-            p.tasks.remove(row);
-            p.links.retain(|l| l.from != id && l.to != id);
-        });
+        let mut lines = self.project.lines();
+        let Some((from, to)) = self.selected_lines(&lines) else { return };
+        let row = *self.selected().start();
+        lines.drain(from..to);
+        self.try_edit(|p| p.set_lines(&lines));
+        self.select(row, self.cell.col);
     }
 
-    pub fn move_task(&mut self, down: bool) {
+    /// Moves the selected lines with one of the engine's moves.
+    fn move_lines(&mut self, act: fn(&mut Vec<Line>, usize, usize) -> Option<usize>, no: &str) {
         self.finish_edit();
-        let row = self.cell.row;
-        let to = if down { row + 1 } else { row.wrapping_sub(1) };
-        if row.max(to) < self.project.tasks.len() {
-            self.try_edit(|p| p.tasks.swap(row, to));
-            self.cell.row = to;
-            self.scroll = true;
+        let mut lines = self.project.lines();
+        let Some((from, to)) = self.selected_lines(&lines) else { return };
+        if lines[from..to].iter().any(|l| l.depth < lines[from].depth) {
+            self.notice = Some("Select lines from the same group to move them together".into());
+            return;
+        }
+        let count = self.selected().count();
+        match act(&mut lines, from, to) {
+            Some(at) => {
+                self.try_edit(|p| p.set_lines(&lines));
+                self.select_line(at, count);
+            }
+            None if !no.is_empty() => self.notice = Some(no.into()),
+            None => {}
         }
     }
 
+    pub fn move_task(&mut self, down: bool) {
+        self.move_lines(if down { move_down } else { move_up }, "");
+    }
+    fn move_into_group(&mut self) {
+        self.move_lines(move_in, "There is no group just above to move into");
+    }
+    fn move_out_of_group(&mut self) {
+        self.move_lines(move_out, "This is not in a group");
+    }
+
+    /// Puts the selected lines in a new group, or adds an empty one at the end.
+    pub fn new_group(&mut self) {
+        self.finish_edit();
+        let id = GroupId(self.project.groups.iter().map(|g| g.id.0).max().unwrap_or(0) + 1);
+        let mut lines = self.project.lines();
+        let block = self.selected_lines(&lines).filter(|_| self.cell.row < self.rows.len());
+        let (from, to) = block.unwrap_or((lines.len(), lines.len()));
+        let depth = lines.get(from).map_or(0, |l| l.depth);
+        if lines[from..to].iter().any(|l| l.depth < depth) {
+            self.notice = Some("Select lines from the same group to put them in a new one".into());
+            return;
+        }
+        for line in &mut lines[from..to] {
+            line.depth += 1;
+        }
+        lines.insert(from, Line { item: Item::Group(id), depth });
+        self.try_edit(|p| {
+            p.groups.push(Group { id, name: "New group".into(), parent: None });
+            p.set_lines(&lines);
+        });
+        self.select_line(from, 1);
+        self.cell.col = Col::Name;
+        self.begin_naming("New group");
+    }
+
     pub fn list_buttons(&mut self, ui: &mut egui::Ui) {
-        let (row, count) = (self.cell.row, self.project.tasks.len());
+        let (row, count) = (self.cell.row, self.rows.len());
         let button = |ui: &mut egui::Ui, on: bool, text: &str, help: &str| {
             ui.add_enabled(on, egui::Button::new(text)).on_hover_text(help).clicked()
         };
         if button(ui, true, "New task", "Adds a task above the selected one (Insert)") {
             self.insert_task();
         }
-        if button(ui, row < count, "Delete task", "Deletes the selected task (Delete)") {
+        if button(ui, true, "New group", "Puts the selected lines in a new group (Ctrl+G)") {
+            self.new_group();
+        }
+        if button(ui, row < count, "Delete", "Deletes the selected lines (Delete)") {
             self.delete_task();
         }
-        if button(ui, row > 0 && row < count, "Move up", "Ctrl+Up") {
+        if button(ui, row < count, "Move up", "Ctrl+Up") {
             self.move_task(false);
         }
-        if button(ui, row + 1 < count, "Move down", "Ctrl+Down") {
+        if button(ui, row < count, "Move down", "Ctrl+Down") {
             self.move_task(true);
+        }
+        if button(ui, row < count, "Move in", "Into the group above (Ctrl+Right)") {
+            self.move_into_group();
+        }
+        if button(ui, row < count, "Move out", "Out of its group (Ctrl+Left)") {
+            self.move_out_of_group();
         }
         ui.separator();
         if button(ui, !self.undo.is_empty(), "Undo", "Ctrl+Z") {
@@ -286,8 +487,8 @@ impl App {
     fn go(&mut self, rows: isize, cols: isize) {
         let col = Col::ALL.iter().position(|c| *c == self.cell.col).unwrap_or(0);
         let col = col.saturating_add_signed(cols).min(Col::ALL.len() - 1);
-        let row = self.cell.row.saturating_add_signed(rows).min(self.project.tasks.len());
-        self.cell = Cell { row, col: Col::ALL[col] };
+        let row = self.cell.row.saturating_add_signed(rows).min(self.rows.len());
+        self.select(row, Col::ALL[col]);
         self.scroll = true;
     }
 
@@ -298,10 +499,10 @@ impl App {
             self.go(0, if back { -1 } else { 1 });
             if self.cell == before {
                 let row = if back { before.row.wrapping_sub(1) } else { before.row + 1 };
-                if row > self.project.tasks.len() {
+                if row > self.rows.len() {
                     return;
                 }
-                self.cell = Cell { row, col: if back { Col::Spare } else { Col::Name } };
+                self.select(row, if back { Col::Spare } else { Col::Name });
             }
             if self.cell.col.can_edit() {
                 return;
@@ -353,6 +554,15 @@ impl App {
             let count = |m: Modifiers, k: Key| {
                 ctx.input_mut(|i| i.count_and_consume_key(m, k)) as isize
             };
+            if count(Modifiers::COMMAND, Key::G) > 0 {
+                return self.new_group();
+            }
+            for _ in 0..count(Modifiers::COMMAND, Key::ArrowRight) {
+                self.move_into_group();
+            }
+            for _ in 0..count(Modifiers::COMMAND, Key::ArrowLeft) {
+                self.move_out_of_group();
+            }
             let page = 15;
             for (modifiers, key, down) in
                 [(Modifiers::COMMAND, Key::ArrowUp, false), (Modifiers::COMMAND, Key::ArrowDown, true)]
@@ -360,6 +570,14 @@ impl App {
                 for _ in 0..count(modifiers, key) {
                     self.move_task(down);
                 }
+            }
+            // Shift keeps the other end of the selection where it is.
+            let more = count(Modifiers::SHIFT, Key::ArrowDown) - count(Modifiers::SHIFT, Key::ArrowUp);
+            if more != 0 {
+                let anchor = self.anchor;
+                self.go(more, 0);
+                self.cell.row = self.cell.row.min(self.rows.len().saturating_sub(1));
+                self.anchor = anchor.min(self.rows.len().saturating_sub(1));
             }
             let rows = count(Modifiers::NONE, Key::ArrowDown) - count(Modifiers::NONE, Key::ArrowUp)
                 + page * (count(Modifiers::NONE, Key::PageDown) - count(Modifiers::NONE, Key::PageUp));
@@ -419,7 +637,8 @@ impl App {
     /// Returns where the rows are on the screen and how far they are scrolled down.
     pub fn list(&mut self, ui: &mut egui::Ui) -> (egui::Rect, f32) {
         let ctx = ui.ctx().clone();
-        self.cell.row = self.cell.row.min(self.project.tasks.len());
+        self.cell.row = self.cell.row.min(self.rows.len());
+        self.anchor = self.anchor.min(self.rows.len());
         if let Err(e) = &self.result {
             ui.colored_label(Color32::RED, explain(e, &self.project));
         }
@@ -469,6 +688,7 @@ impl App {
         let was_shown = self.editing.as_ref().is_some_and(|e| e.shown);
         let mut still_shown = false;
         let mut clicked = None;
+        let mut toggled = None;
         let output = table
             .header(HEADER, |mut header| {
                 header.col(|_| {});
@@ -479,13 +699,13 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(ROW, self.project.tasks.len() + 1, |mut row| {
+                body.rows(ROW, self.rows.len() + 1, |mut row| {
                     let r = row.index();
-                    row.set_selected(r == self.cell.row);
+                    row.set_selected(self.selected().contains(&r));
                     row.col(|ui| {
                         let response = ui.interact(ui.max_rect(), ui.scope_id().with("cell"), Sense::click());
-                        if r < self.project.tasks.len() {
-                            ui.weak((r + 1).to_string());
+                        if let Some(place) = self.task_on(r) {
+                            ui.weak((place + 1).to_string());
                         }
                         if response.clicked() {
                             clicked = Some((Cell { row: r, col: Col::Name }, false));
@@ -507,6 +727,9 @@ impl App {
                             } else if response.clicked() {
                                 clicked = Some((cell, false));
                             }
+                            if col == Col::Name && self.draw_name_start(ui, r) {
+                                toggled = Some(r);
+                            }
                             self.draw_cell(ui, cell, response);
                         });
                     }
@@ -515,9 +738,16 @@ impl App {
         if was_shown && !still_shown {
             self.finish_edit(); // scrolled out of sight
         }
-        if let Some((cell, double)) = clicked {
+        if let Some(id) = toggled.and_then(|r| self.group_on(r)).map(|g| g.id) {
+            self.toggle_group(id);
+            grid.request_focus();
+        } else if let Some((cell, double)) = clicked {
             self.finish_edit();
-            self.cell = cell;
+            let anchor = self.anchor;
+            self.select(cell.row, cell.col);
+            if ui.input(|i| i.modifiers.shift) {
+                self.anchor = anchor;
+            }
             grid.request_focus();
             if double {
                 self.begin_edit(None);
@@ -526,12 +756,40 @@ impl App {
         (output.inner_rect, output.state.unclamped_offset().y)
     }
 
+    /// Indents a name, with a triangle to open and close a group. True if it was clicked.
+    fn draw_name_start(&self, ui: &mut egui::Ui, row: usize) -> bool {
+        let Some(line) = self.rows.get(row) else { return false };
+        ui.add_space(line.depth as f32 * 14.0);
+        let Item::Group(id) = line.item else { return false };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, ROW), Sense::click());
+        let closed = self.closed.contains(&id);
+        response.widget_info(|| {
+            let text = if closed { "Open group" } else { "Close group" };
+            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, text)
+        });
+        let c = rect.center();
+        let corners = if closed {
+            [egui::vec2(-3.0, -4.5), egui::vec2(4.0, 0.0), egui::vec2(-3.0, 4.5)]
+        } else {
+            [egui::vec2(-4.5, -3.0), egui::vec2(4.5, -3.0), egui::vec2(0.0, 4.0)]
+        };
+        let corners = corners.map(|v| c + v).to_vec();
+        let colour = ui.visuals().text_color();
+        ui.painter().add(egui::Shape::convex_polygon(corners, colour, egui::Stroke::NONE));
+        response.clicked()
+    }
+
     fn draw_cell(&self, ui: &mut egui::Ui, cell: Cell, response: egui::Response) {
         if cell == self.cell {
             let stroke = ui.visuals().selection.stroke;
             ui.painter().rect_stroke(ui.max_rect(), 0.0, stroke, egui::StrokeKind::Inside);
         }
-        let Some(task) = self.project.tasks.get(cell.row) else {
+        if self.group_on(cell.row).is_some() {
+            let text = RichText::new(self.cell_text(cell.row, cell.col)).strong();
+            ui.add(egui::Label::new(text).truncate().selectable(false));
+            return;
+        }
+        let Some(task) = self.task_on(cell.row).map(|place| &self.project.tasks[place]) else {
             if cell.col == Col::Name {
                 ui.add(egui::Label::new(RichText::new("Type here to add a task").weak()).selectable(false));
             }
@@ -659,7 +917,7 @@ mod tests {
         h.run_steps(2);
     }
     fn select(h: &mut Harness<App>, row: usize, col: Col) {
-        h.state_mut().cell = Cell { row, col };
+        h.state_mut().select(row, col);
         h.run_steps(2);
     }
     fn names(h: &Harness<App>) -> Vec<String> {
@@ -955,7 +1213,7 @@ mod tests {
     #[test]
     fn dropped_text_is_always_mentioned() {
         let dir = TempDir::new("list-dropped");
-        for button in ["Delete task", "Move down", "New task"] {
+        for button in ["Delete", "Move down", "New task"] {
             let mut h = example(&dir);
             select(&mut h, 1, Col::Duration);
             type_text(&mut h, "soon");
@@ -996,16 +1254,25 @@ mod tests {
                     5..10 => h.key_press(keys[random.below(keys.len())]),
                     10 => h.key_press_modifiers(
                         Modifiers::COMMAND,
-                        [Key::Z, Key::Y, Key::ArrowUp, Key::ArrowDown][random.below(4)],
+                        [
+                            Key::Z, Key::Y, Key::ArrowUp, Key::ArrowDown, Key::G, Key::ArrowRight,
+                            Key::ArrowLeft,
+                        ][random.below(7)],
                     ),
-                    _ => h.key_press_modifiers(Modifiers::SHIFT, Key::Tab),
+                    _ => h.key_press_modifiers(
+                        Modifiers::SHIFT,
+                        [Key::Tab, Key::ArrowUp, Key::ArrowDown][random.below(3)],
+                    ),
                 }
                 h.step();
                 let app = h.state();
                 assert_eq!(app.result, engine::schedule(&app.project));
                 assert!(app.result.is_ok(), "round {round}: {:?}", app.result);
                 assert_eq!(app.after, crate::text::show_links(&app.project));
-                assert!(app.undo.len() <= 50 && app.cell.row <= app.project.tasks.len());
+                let mut tidied = app.project.clone();
+                tidied.tidy();
+                assert_eq!(tidied, app.project);
+                assert!(app.undo.len() <= 50 && app.cell.row <= app.rows.len());
                 assert!(app.project.tasks.iter().all(|t| !t.name.trim().is_empty()));
                 for (row, text) in app.after.iter().enumerate() {
                     let id = app.project.tasks[row].id;
@@ -1032,5 +1299,94 @@ mod tests {
             assert_eq!(h.state().project, end);
             h.state_mut().unsaved = false;
         }
+    }
+
+    fn outline(h: &Harness<App>) -> String {
+        let app = h.state();
+        let name = |r: &Row, i| "  ".repeat(r.depth) + &app.cell_text(i, Col::Name);
+        app.rows.iter().enumerate().map(|(i, r)| name(r, i)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn grouping_with_the_keyboard() {
+        let dir = TempDir::new("list-groups");
+        let mut h = example(&dir);
+        select(&mut h, 1, Col::Name);
+        press_with(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+        press_with(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+        press_with(&mut h, Modifiers::COMMAND, Key::G);
+        type_text(&mut h, "Building");
+        press(&mut h, Key::Enter);
+        assert_eq!(
+            outline(&h),
+            "Site setup\nBuilding\n  Foundations\n  Frame\n  Roof\nGarden\nHandover"
+        );
+        // Its dates cover what is inside, and numbers still count only tasks.
+        let app = h.state();
+        assert_eq!(app.cell_text(1, Col::Start), app.cell_text(2, Col::Start));
+        assert_eq!(app.cell_text(1, Col::Finish), app.cell_text(4, Col::Finish));
+        assert_eq!(app.cell_text(1, Col::Duration), "12d");
+        assert_eq!(app.cell_text(3, Col::After), "2");
+        assert_eq!(app.cell_text(6, Col::After), "4, 5");
+
+        // Garden goes in, then everything moves as one.
+        select(&mut h, 5, Col::Name);
+        press_with(&mut h, Modifiers::COMMAND, Key::ArrowRight);
+        select(&mut h, 1, Col::Name);
+        press_with(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+        assert_eq!(
+            outline(&h),
+            "Building\n  Foundations\n  Frame\n  Roof\n  Garden\nSite setup\nHandover"
+        );
+        select(&mut h, 2, Col::Name);
+        press_with(&mut h, Modifiers::COMMAND, Key::ArrowLeft);
+        assert_eq!(outline(&h).lines().nth(4), Some("Frame"));
+        assert_eq!(h.state().cell.row, 4);
+        press_with(&mut h, Modifiers::COMMAND, Key::ArrowLeft);
+        assert!(h.state().notice.as_ref().unwrap().contains("not in a group"));
+
+        // Only the name of a group can be typed.
+        let before = h.state().project.clone();
+        select(&mut h, 0, Col::Duration);
+        type_text(&mut h, "9");
+        assert!(h.state().editing.is_none());
+        assert_eq!(h.state().project, before);
+
+        select(&mut h, 0, Col::Name);
+        press(&mut h, Key::Delete);
+        assert_eq!(outline(&h), "Frame\nSite setup\nHandover");
+        press_with(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(h.state().project, before);
+    }
+
+    #[test]
+    fn closed_groups_hide_what_is_inside_and_open_when_needed() {
+        let dir = TempDir::new("list-closed");
+        let mut h = example(&dir);
+        h.state_mut().select(4, Col::Name);
+        h.state_mut().anchor = 5;
+        h.state_mut().new_group();
+        h.state_mut().finish_edit();
+        h.run_steps(2);
+        assert_eq!(h.state().rows.len(), 7);
+        select(&mut h, 6, Col::Name);
+        click(&mut h, "Close group");
+        assert_eq!(outline(&h).lines().last(), Some("New group"));
+        assert_eq!(h.state().cell.row, 4, "goes to the group that hid it");
+        assert!(h.state().link_rows.iter().any(|l| l.is_none()), "links to hidden tasks are off");
+
+        // Typing at the end adds to the group, so it opens to show the new task.
+        press(&mut h, Key::ArrowDown);
+        type_text(&mut h, "Snagging");
+        press(&mut h, Key::Enter);
+        assert_eq!(outline(&h).lines().last(), Some("  Snagging"));
+        assert_eq!(h.state().cell.row, 8, "ready for the next one");
+
+        click(&mut h, "Close group");
+        select(&mut h, 4, Col::Name);
+        press_with(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+        assert_eq!(outline(&h).lines().nth(3), Some("New group"), "moves with its contents");
+        press(&mut h, Key::Delete);
+        assert_eq!(names(&h), ["Site setup", "Foundations", "Frame", "Roof"]);
     }
 }

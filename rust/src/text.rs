@@ -100,18 +100,18 @@ fn lag_units(project: &Project, link: &Link) -> Units {
     }
 }
 
-/// The rows each link joins, in the same order as the links.
-pub fn link_rows(project: &Project) -> Vec<Option<(usize, usize)>> {
-    let rows: HashMap<TaskId, usize> =
-        project.tasks.iter().enumerate().map(|(row, t)| (t.id, row)).collect();
-    project.links.iter().map(|l| Some((*rows.get(&l.from)?, *rows.get(&l.to)?))).collect()
+/// The places in the task list that each link joins.
+pub fn link_tasks(project: &Project) -> Vec<Option<(usize, usize)>> {
+    let places: HashMap<TaskId, usize> =
+        project.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    project.links.iter().map(|l| Some((*places.get(&l.from)?, *places.get(&l.to)?))).collect()
 }
 
-/// The "After" text of every task, in list order: "2, 3SS+1d". Numbers are list rows.
+/// The "After" text of every task, in list order: "2, 3SS+1d". Numbers count tasks, not groups.
 pub fn show_links(project: &Project) -> Vec<String> {
     let mut texts = vec![String::new(); project.tasks.len()];
-    for (link, rows) in project.links.iter().zip(link_rows(project)) {
-        let Some((from, to)) = rows else { continue };
+    for (link, places) in project.links.iter().zip(link_tasks(project)) {
+        let Some((from, to)) = places else { continue };
         let text = &mut texts[to];
         if !text.is_empty() {
             text.push_str(", ");
@@ -131,7 +131,7 @@ pub fn show_links(project: &Project) -> Vec<String> {
     texts
 }
 
-/// Reads the "After" text of the task on `row` (from 0).
+/// Reads the "After" text of a task, given its place among the tasks (from 0).
 pub fn read_links(project: &Project, row: usize, text: &str) -> Result<Vec<Link>, String> {
     let to = project.tasks[row].id;
     let mut links: Vec<Link> = vec![];

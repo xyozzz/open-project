@@ -3,8 +3,10 @@
 
 mod calendar;
 mod model;
+pub mod outline;
 mod schedule;
 
 pub use calendar::{Calendar, Exception, Shift};
 pub use model::*;
+pub use outline::{Item, Line};
 pub use schedule::{Driver, GroupDates, LinkResult, Schedule, TaskDates, schedule};

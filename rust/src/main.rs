@@ -21,6 +21,7 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         groups: vec![],
         tasks: vec![],
         links: vec![],
+        outline: vec![],
     }
 }
 
