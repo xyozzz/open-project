@@ -6,6 +6,7 @@ mod chart;
 mod files;
 mod list;
 mod text;
+mod views;
 
 use chrono::{Days, Local, NaiveDate, NaiveTime};
 use eframe::egui;
@@ -22,6 +23,8 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         tasks: vec![],
         links: vec![],
         outline: vec![],
+            tags: vec![],
+            views: vec![],
     }
 }
 

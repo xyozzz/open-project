@@ -223,6 +223,8 @@ mod tests {
             tasks: vec![],
             links: vec![],
             outline: vec![],
+            tags: vec![],
+            views: vec![],
         };
         let (mut lines, mut depth) = (vec![], 0);
         for c in text.chars().filter(|c| *c != ' ') {

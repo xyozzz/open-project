@@ -4,9 +4,10 @@ use chrono::NaiveTime;
 use eframe::egui::{self, Color32, Event, EventFilter, Key, Modifiers, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use engine::outline::{end_of, move_down, move_in, move_out, move_up};
-use engine::{Constraint, Driver, Group, GroupId, Item, Line, Project, Task, TaskId, Warning};
+use engine::{Constraint, Driver, Group, GroupId, Item, Line, Project, TagId, Task, TaskId, Warning};
 
 use crate::app::App;
+use crate::views::{is_filtering, set_tag, tag_value};
 use crate::text::{
     DATE, Units, explain, link_tasks, read_date, read_duration, read_links, show_duration,
 };
@@ -23,14 +24,32 @@ pub enum Col {
     Finish,
     After,
     Spare,
+    Tag(TagId),
 }
 
 impl Col {
-    const ALL: [Col; 6] =
+    const ALWAYS: [Col; 6] =
         [Col::Name, Col::Duration, Col::Start, Col::Finish, Col::After, Col::Spare];
 
-    fn title(self) -> &'static str {
+    /// How saved views remember a column. Never change these.
+    pub fn key(self) -> String {
         match self {
+            Col::Name => "name",
+            Col::Duration => "duration",
+            Col::Start => "start",
+            Col::Finish => "finish",
+            Col::After => "after",
+            Col::Spare => "spare",
+            Col::Tag(id) => return format!("tag {}", id.0),
+        }
+        .into()
+    }
+    pub fn title(self, project: &Project) -> String {
+        match self {
+            Col::Tag(id) => {
+                let tag = project.tags.iter().find(|t| t.id == id);
+                return tag.map(|t| t.name.clone()).unwrap_or_default();
+            }
             Col::Name => "Task",
             Col::Duration => "Duration",
             Col::Start => "Start",
@@ -38,6 +57,7 @@ impl Col {
             Col::After => "Comes after",
             Col::Spare => "Spare time",
         }
+        .into()
     }
     fn help(self) -> &'static str {
         match self {
@@ -47,6 +67,16 @@ impl Col {
             Col::Finish => "Worked out for you",
             Col::After => "Row numbers this task waits for, like 2, 3.\n3SS starts with task 3, 3FF finishes with it, 3FS+2d waits 2 days after it",
             Col::Spare => "How late the task can run before the whole job is late",
+            Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
+        }
+    }
+    fn width(self) -> f32 {
+        match self {
+            Col::Name => 170.0,
+            Col::Duration => 70.0,
+            Col::Start | Col::Finish => 90.0,
+            Col::After | Col::Tag(_) => 100.0,
+            Col::Spare => 80.0,
         }
     }
     fn can_edit(self) -> bool {
@@ -110,23 +140,34 @@ fn constraint_help(constraint: Constraint) -> Option<String> {
 }
 
 impl App {
+    pub fn all_columns(&self) -> Vec<Col> {
+        Col::ALWAYS.into_iter().chain(self.project.tags.iter().map(|t| Col::Tag(t.id))).collect()
+    }
+    fn columns(&self) -> Vec<Col> {
+        let mut columns = self.all_columns();
+        columns.retain(|c| *c == Col::Name || !self.settings.hidden.contains(&c.key()));
+        columns
+    }
+
     /// Works out which lines are on show.
     pub fn refresh_rows(&mut self) {
         let lines = self.project.lines();
         self.rows.clear();
         let mut shown_at = vec![None; self.project.tasks.len()];
         let (mut tasks, mut skip_to) = (0, 0);
+        // A filter shows what it finds even in closed groups.
+        let found = is_filtering(&self.settings).then(|| self.filtered(&lines));
         for (i, line) in lines.iter().enumerate() {
             let task = matches!(line.item, Item::Task(_)).then_some(tasks);
             tasks += task.is_some() as usize;
-            if i < skip_to {
+            if i < skip_to || found.as_ref().is_some_and(|f| !f.contains(&i)) {
                 continue;
             }
             if let Some(task) = task {
                 shown_at[task] = Some(self.rows.len());
             }
             self.rows.push(Row { item: line.item, depth: line.depth, line: i, task });
-            if matches!(line.item, Item::Group(id) if self.closed.contains(&id)) {
+            if found.is_none() && matches!(line.item, Item::Group(id) if self.closed.contains(&id)) {
                 skip_to = end_of(&lines, i);
             }
         }
@@ -185,7 +226,7 @@ impl App {
         self.select(row.unwrap_or(0), self.cell.col);
     }
 
-    fn cell_text(&self, row: usize, col: Col) -> String {
+    pub fn cell_text(&self, row: usize, col: Col) -> String {
         if let Some(group) = self.group_on(row) {
             let schedule = self.result.as_ref().ok();
             let dates = schedule.and_then(|s| s.groups.get(&group.id));
@@ -213,6 +254,9 @@ impl App {
             Col::Start => dates.map(|d| d.start.format(DATE).to_string()).unwrap_or_default(),
             Col::Finish => dates.map(|d| d.finish.format(DATE).to_string()).unwrap_or_default(),
             Col::Spare => dates.map(|d| show_duration(d.total_float, units)).unwrap_or_default(),
+            Col::Tag(tag) => {
+                tag_value(&self.project, task, tag).map(|v| v.name.clone()).unwrap_or_default()
+            }
         }
     }
 
@@ -228,6 +272,7 @@ impl App {
             (None, None) => 0,
         };
         lines.insert(at, Line { item: Item::Task(task.id), depth });
+        self.keep.insert(task.id);
         self.edit(|p| {
             p.tasks.push(task);
             p.set_lines(&lines);
@@ -252,6 +297,7 @@ impl App {
             return if text.is_empty() { Ok(()) } else { self.add_task(text, None) };
         };
         let task = &self.project.tasks[place];
+        self.keep.insert(task.id);
         match col {
             Col::Name if text.is_empty() => Err("A task needs a name".into()),
             Col::Name => self.edit(|p| p.tasks[place].name = text.into()),
@@ -274,6 +320,7 @@ impl App {
                     p.links.extend(links);
                 })
             }
+            Col::Tag(tag) => self.edit(|p| set_tag(p, place, tag, text)),
             Col::Finish | Col::Spare => Ok(()),
         }
     }
@@ -384,12 +431,31 @@ impl App {
         Some((first, end_of(lines, last)))
     }
 
+    /// While a filter hides some lines, moving the others would do surprising things.
+    fn refuse_if_filtering(&mut self) -> bool {
+        let on = is_filtering(&self.settings);
+        if on {
+            self.notice = Some("Press Show everything in the View tab first".into());
+        }
+        on
+    }
+
     pub fn delete_task(&mut self) {
         self.finish_edit();
         let mut lines = self.project.lines();
         let Some((from, to)) = self.selected_lines(&lines) else { return };
         let row = *self.selected().start();
-        lines.drain(from..to);
+        if is_filtering(&self.settings) {
+            let rows = || self.selected().filter_map(|r| self.rows.get(r));
+            if rows().any(|r| r.task.is_none()) {
+                self.refuse_if_filtering(); // the group may hold tasks that are not on show
+                return;
+            }
+            let gone: Vec<Item> = rows().map(|r| r.item).collect();
+            lines.retain(|l| !gone.contains(&l.item));
+        } else {
+            lines.drain(from..to);
+        }
         self.try_edit(|p| p.set_lines(&lines));
         self.select(row, self.cell.col);
     }
@@ -397,6 +463,9 @@ impl App {
     /// Moves the selected lines with one of the engine's moves.
     fn move_lines(&mut self, act: fn(&mut Vec<Line>, usize, usize) -> Option<usize>, no: &str) {
         self.finish_edit();
+        if self.refuse_if_filtering() {
+            return;
+        }
         let mut lines = self.project.lines();
         let Some((from, to)) = self.selected_lines(&lines) else { return };
         if lines[from..to].iter().any(|l| l.depth < lines[from].depth) {
@@ -427,6 +496,9 @@ impl App {
     /// Puts the selected lines in a new group, or adds an empty one at the end.
     pub fn new_group(&mut self) {
         self.finish_edit();
+        if self.refuse_if_filtering() {
+            return;
+        }
         let id = GroupId(self.project.groups.iter().map(|g| g.id.0).max().unwrap_or(0) + 1);
         let mut lines = self.project.lines();
         let block = self.selected_lines(&lines).filter(|_| self.cell.row < self.rows.len());
@@ -485,15 +557,17 @@ impl App {
     }
 
     fn go(&mut self, rows: isize, cols: isize) {
-        let col = Col::ALL.iter().position(|c| *c == self.cell.col).unwrap_or(0);
-        let col = col.saturating_add_signed(cols).min(Col::ALL.len() - 1);
+        let columns = self.columns();
+        let col = columns.iter().position(|c| *c == self.cell.col).unwrap_or(0);
+        let col = col.saturating_add_signed(cols).min(columns.len() - 1);
         let row = self.cell.row.saturating_add_signed(rows).min(self.rows.len());
-        self.select(row, Col::ALL[col]);
+        self.select(row, columns[col]);
         self.scroll = true;
     }
 
     /// Tab goes through the cells that can be typed in, then on to the next row.
     fn tab(&mut self, back: bool) {
+        let last = *self.columns().last().expect("Name is always there");
         loop {
             let before = self.cell;
             self.go(0, if back { -1 } else { 1 });
@@ -502,7 +576,7 @@ impl App {
                 if row > self.rows.len() {
                     return;
                 }
-                self.select(row, if back { Col::Spare } else { Col::Name });
+                self.select(row, if back { last } else { Col::Name });
             }
             if self.cell.col.can_edit() {
                 return;
@@ -666,6 +740,8 @@ impl App {
     }
 
     fn table(&mut self, ui: &mut egui::Ui, grid: &egui::Response) -> (egui::Rect, f32) {
+        let columns = self.columns();
+        let columns_key: Vec<String> = columns.iter().map(|c| c.key()).collect();
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_margin(egui::Margin::symmetric(4, 0))
@@ -673,13 +749,11 @@ impl App {
             .resizable(true)
             .auto_shrink([true, false])
             .animate_scrolling(false)
-            .column(Column::exact(44.0))
-            .column(Column::initial(170.0).at_least(80.0).clip(true))
-            .column(Column::initial(70.0).at_least(50.0).clip(true))
-            .column(Column::initial(90.0).at_least(50.0).clip(true))
-            .column(Column::initial(90.0).at_least(50.0).clip(true))
-            .column(Column::initial(100.0).at_least(50.0).clip(true))
-            .column(Column::initial(80.0).at_least(50.0).clip(true));
+            .id_salt(&columns_key)
+            .column(Column::exact(44.0));
+        for col in &columns {
+            table = table.column(Column::initial(col.width()).at_least(50.0).clip(true));
+        }
         if std::mem::take(&mut self.scroll) {
             table = table.scroll_to_row(self.cell.row, None);
         } else if let Some(offset) = self.view.scroll_to.take() {
@@ -692,9 +766,9 @@ impl App {
         let output = table
             .header(HEADER, |mut header| {
                 header.col(|_| {});
-                for col in Col::ALL {
+                for &col in &columns {
                     header.col(|ui| {
-                        ui.strong(col.title()).on_hover_text(col.help());
+                        ui.strong(col.title(&self.project)).on_hover_text(col.help());
                     });
                 }
             })
@@ -711,7 +785,7 @@ impl App {
                             clicked = Some((Cell { row: r, col: Col::Name }, false));
                         }
                     });
-                    for col in Col::ALL {
+                    for &col in &columns {
                         let cell = Cell { row: r, col };
                         row.col(|ui| {
                             if cell == self.cell && self.editing.is_some() {

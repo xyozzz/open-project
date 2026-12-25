@@ -34,6 +34,8 @@ fn project(durations: &[u32], links: &[Link]) -> Project {
         tasks: (1..).zip(durations).map(|(i, d)| Task::new(TaskId(i), format!("T{i}"), *d)).collect(),
         links: links.to_vec(),
         outline: vec![],
+            tags: vec![],
+            views: vec![],
     }
 }
 fn small_house() -> Project {

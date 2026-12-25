@@ -703,7 +703,8 @@ impl App {
                 continue;
             }
             let Some(task) = self.task_at(row) else { continue };
-            let colour = if critical(task.id) { CRITICAL } else { NORMAL };
+            let red = if critical(task.id) { CRITICAL } else { NORMAL };
+            let colour = self.tag_colour(task).unwrap_or(red);
             if task.duration == 0 {
                 let (c, r) = (bar.center(), HALF + 1.0);
                 let corners = [vec2(0.0, -r), vec2(r, 0.0), vec2(0.0, r), vec2(-r, 0.0)];

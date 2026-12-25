@@ -1,6 +1,6 @@
 use std::fmt;
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{Calendar, Item};
@@ -14,6 +14,8 @@ pub struct TaskId(pub u64);
 pub struct GroupId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CalendarId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TagId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -30,6 +32,46 @@ pub struct Project {
     /// The order of tasks and groups together. Use `lines` and `set_lines`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outline: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<SavedView>,
+}
+
+/// A label with values to choose from, such as Trade: Bricklayer, Joiner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: TagId,
+    pub name: String,
+    pub values: Vec<TagValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TagValue {
+    pub id: u64,
+    pub name: String,
+    pub colour: [u8; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub name: String,
+    pub settings: ViewSettings,
+}
+
+/// What is on show. Never changes any dates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewSettings {
+    pub find: String,
+    pub critical: bool,
+    pub tags: Vec<(TagId, u64)>,
+    /// Tasks at work at any time between these dates.
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    /// Columns that are not shown.
+    pub hidden: Vec<String>,
+    pub colour_by: Option<TagId>,
 }
 
 impl Project {
@@ -63,6 +105,9 @@ pub struct Task {
     /// Pauses that cut the task into pieces, in order. See `Task::splits_in_use`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub splits: Vec<Split>,
+    /// At most one value for each tag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<(TagId, u64)>,
 }
 
 /// A pause in a task, in working minutes on its calendar.
@@ -84,6 +129,7 @@ impl Task {
             constraint: Constraint::Asap,
             deadline: None,
             splits: vec![],
+            tags: vec![],
         }
     }
 

@@ -6,15 +6,17 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, ViewportCommand};
-use engine::{GroupId, Project, Schedule};
+use engine::{GroupId, Project, Schedule, TaskId, ViewSettings};
 
 use crate::files::{self, EXTENSION, Lost, Recovery};
 use crate::chart::View;
 use crate::list::{Cell, Col, Edit, Row};
 use crate::text::{DATE, explain, read_date, show_links};
+use crate::views::{FilterDates, is_filtering};
 use crate::{example, new_project};
 
 const TABS: [&str; 6] = ["Home", "View", "Project", "Allocation", "BIM", "Format"];
+const NOTICE: Color32 = Color32::from_rgb(180, 80, 0);
 const AUTOSAVE: Duration = Duration::from_secs(5);
 /// How many edits can be undone. Each keeps a copy of the project.
 const UNDO: usize = 50;
@@ -68,6 +70,13 @@ pub struct App {
     /// The rows each link joins, unless one is not on show.
     pub link_rows: Vec<Option<(usize, usize)>>,
     pub view: View,
+    pub settings: ViewSettings,
+    pub filter_dates: FilterDates,
+    /// Tasks just added or changed, which a filter does not hide straight away.
+    pub keep: HashSet<TaskId>,
+    pub view_name: String,
+    pub new_tag: String,
+    pub tags_open: bool,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
     /// The box being typed in, so that a word is undone in one go.
@@ -123,6 +132,12 @@ impl App {
             closed: HashSet::new(),
             anchor: 0,
             view: View::default(),
+            settings: ViewSettings::default(),
+            filter_dates: FilterDates::default(),
+            keep: HashSet::new(),
+            view_name: String::new(),
+            new_tag: String::new(),
+            tags_open: false,
             undo: vec![],
             redo: vec![],
             typing_in: None,
@@ -154,6 +169,9 @@ impl App {
     fn show_project(&mut self, mut project: Project, path: Option<PathBuf>) {
         project.tidy();
         self.closed.clear();
+        self.keep.clear();
+        self.settings = ViewSettings::default();
+        self.filter_dates = FilterDates::default();
         self.result = engine::schedule(&project);
         self.project = project;
         self.refresh();
@@ -172,6 +190,7 @@ impl App {
     fn refresh(&mut self) {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
+        self.check_view();
         self.refresh_rows();
         self.view.drag = None;
         self.editing = None;
@@ -222,7 +241,7 @@ impl App {
     }
 
     /// Like `try_edit`, for a box that changes the project on every key press.
-    fn edit_typing(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
+    pub fn edit_typing(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
         self.notice = None;
         let same = self.typing_in == Some(name);
         // Making room first means that an edit always makes the history longer.
@@ -450,10 +469,18 @@ impl App {
                 ui.horizontal(|ui| {
                     match self.tab {
                         "Home" => self.list_buttons(ui),
-                        "View" => self.chart_buttons(ui),
+                        "View" => {
+                            self.view_menus(ui);
+                            ui.separator();
+                            self.chart_buttons(ui);
+                        }
+                        "Format" => self.format_buttons(ui),
                         _ => drop(ui.weak("Coming later")),
                     }
                 });
+                if self.tab == "View" {
+                    ui.horizontal_wrapped(|ui| self.filter_bar(ui));
+                }
             });
         }
         egui::Panel::bottom("status").show(ui, |ui| {
@@ -466,9 +493,15 @@ impl App {
                     ui.separator();
                     ui.label(format!("Job finishes {}", s.finish.format(DATE)));
                 }
+                if is_filtering(&self.settings) {
+                    ui.separator();
+                    let shown = self.rows.iter().filter(|r| r.task.is_some()).count();
+                    let all = self.project.tasks.len();
+                    ui.colored_label(NOTICE, format!("Filter on: showing {shown} of {all} tasks"));
+                }
                 if let Some(notice) = &self.notice {
                     ui.separator();
-                    ui.colored_label(Color32::from_rgb(180, 80, 0), notice);
+                    ui.colored_label(NOTICE, notice);
                 }
             });
         });
@@ -488,6 +521,9 @@ impl App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| self.chart(ui, rows, scrolled));
+        }
+        if ui.is_enabled() {
+            self.tags_window(&ctx);
         }
         self.questions(&ctx);
     }
@@ -946,7 +982,15 @@ pub mod tests {
             .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(dir.0.clone()));
         h.ctx.set_theme(egui::Theme::Light);
         menu(&mut h, "Open example");
-        for tab in ["Home", "View", "Project"] {
+        h.state_mut()
+            .edit(|p| {
+                p.tags.push(crate::views::new_tag(&p.tags, "Trade".into()));
+                for (place, name) in [(1, "Groundworks"), (2, "Joiner"), (3, "Joiner"), (4, "Gardener")] {
+                    crate::views::set_tag(p, place, engine::TagId(1), name);
+                }
+            })
+            .unwrap();
+        for tab in ["Home", "View", "Format", "Project"] {
             click(&mut h, tab);
             h.remove_cursor();
             if tab == "View" {
@@ -957,6 +1001,10 @@ pub mod tests {
                 app.finish_edit();
                 app.select(5, Col::Name);
                 app.edit(|p| p.tasks[1].splits = vec![engine::Split { after: 960, gap: 960 }]).unwrap();
+            }
+            if tab == "Format" {
+                h.state_mut().settings.colour_by = Some(engine::TagId(1));
+                h.state_mut().tags_open = true;
             }
             h.run_steps(5);
             h.render().unwrap().save(to.join(format!("{tab}.png"))).unwrap();
