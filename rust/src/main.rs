@@ -6,6 +6,7 @@ mod calendars;
 mod chart;
 mod files;
 mod list;
+mod progress;
 mod text;
 mod views;
 
@@ -26,6 +27,8 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         outline: vec![],
             tags: vec![],
             views: vec![],
+            progress_date: None,
+            baselines: vec![],
     }
 }
 

@@ -401,9 +401,12 @@ impl App {
         }
         if self.task_at(row)?.duration > 0 {
             let edge = bar.right() - (bar.width() / 3.0).min(6.0)..=bar.right() + 3.0;
-            if edge.contains(&pos.x) {
+            if edge.contains(&pos.x) && self.task_at(row)?.progress.is_none() {
                 return Some(Drag::Resize { row });
             }
+        }
+        if !self.task_at(row)?.progress.is_none() {
+            return None; // what has happened cannot be dragged
         }
         let pieces = self.pieces(row);
         let piece = pieces.iter().rposition(|p| canvas.x(p.0) - 3.0 <= pos.x)?;
@@ -668,6 +671,13 @@ impl App {
         let today = canvas.x(Local::now().naive_local());
         painter.vline(today, body.y_range(), Stroke::new(1.5, Color32::from_rgb(40, 160, 90)));
 
+        if let Some(date) = self.project.progress_date {
+            let x = canvas.x(date);
+            let ends = [pos2(x, body.top()), pos2(x, body.bottom())];
+            let orange = Stroke::new(1.5, Color32::from_rgb(235, 140, 50));
+            painter.extend(Shape::dashed_line(&ends, orange, 5.0, 4.0));
+        }
+
         let Ok(schedule) = &self.result else { return };
         let critical = |id: TaskId| schedule.tasks.get(&id).is_some_and(|t| t.critical);
         for (i, link) in self.project.links.iter().enumerate() {
@@ -720,6 +730,11 @@ impl App {
                 continue;
             }
             let Some(task) = self.task_at(row) else { continue };
+            if let Some((from, to)) = self.baseline_dates(task.id) {
+                let (from, to, y) = (canvas.x(from), canvas.x(to), bar.bottom() + 1.0);
+                let was = Rect::from_x_y_ranges(from..=to.max(from + 3.0), y..=y + 3.0);
+                painter.rect_filled(was, 0.0, Color32::from_gray(140));
+            }
             let red = if critical(task.id) { CRITICAL } else { NORMAL };
             let colour = self.tag_colour(task).unwrap_or(red);
             if task.duration == 0 {
@@ -738,10 +753,22 @@ impl App {
                     );
                     painter.extend(dashes);
                 }
-                for (from, to) in pieces {
-                    let (from, to) = (canvas.x(from), canvas.x(to));
-                    let piece = Rect::from_x_y_ranges(from..=to.max(from + 2.0), bar.y_range());
+                // A dark stripe fills the pieces in turn as the work gets done.
+                let widths: Vec<(f32, f32)> = pieces
+                    .iter()
+                    .map(|(a, b)| (canvas.x(*a), canvas.x(*b).max(canvas.x(*a) + 2.0)))
+                    .collect();
+                let all: f32 = widths.iter().map(|(a, b)| b - a).sum();
+                let mut done = all * task.progress.percent as f32 / 100.0;
+                for (from, to) in widths {
+                    let piece = Rect::from_x_y_ranges(from..=to, bar.y_range());
                     painter.rect_filled(piece, 2.0, colour);
+                    let part = done.min(to - from);
+                    if part > 0.0 {
+                        let stripe = Rect::from_x_y_ranges(from..=from + part, bar.center().y - 2.0..=bar.center().y + 2.0);
+                        painter.rect_filled(stripe, 0.0, Color32::from_black_alpha(170));
+                    }
+                    done -= part;
                 }
             }
             name(&task.name);

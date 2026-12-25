@@ -88,6 +88,8 @@ impl App {
             ui.label("When people work. Tasks only move forward during these hours.");
             ui.add_space(8.0);
             self.calendars(ui);
+            ui.add_space(20.0);
+            self.baselines(ui);
         });
     }
 
@@ -141,6 +143,25 @@ impl App {
             });
             ui.end_row();
 
+            let label = ui.label("Progress date");
+            ui.horizontal(|ui| {
+                let shown = self.project.progress_date.map(|t| t.format(DATE).to_string());
+                let fine = |t: &str| t.trim().is_empty() || read_date(t).is_some();
+                let shown = shown.unwrap_or_default();
+                let (typed, response) = live_box(ui, "progress date", shown, 90.0, "not used", fine);
+                response.labelled_by(label.id);
+                if let Some(text) = typed {
+                    let time = read_date(&text).map(|d| d.and_time(chrono::NaiveTime::MIN));
+                    self.edit_typing("progress date", |p| p.progress_date = time);
+                }
+                if ui.button("Today").clicked() {
+                    let today = chrono::Local::now().date_naive().and_time(chrono::NaiveTime::MIN);
+                    self.try_edit(|p| p.progress_date = Some(today));
+                }
+                ui.weak("The morning you are reporting on. Work that is not done moves to after it");
+            });
+            ui.end_row();
+
             ui.label("Tasks");
             ui.label(self.project.tasks.len().to_string());
             ui.end_row();
@@ -174,6 +195,17 @@ impl App {
         });
         let id = self.calendar;
         let Some(calendar) = self.project.calendar(Some(id)).cloned() else { return };
+        ui.horizontal(|ui| {
+            let main = id == self.project.default_calendar;
+            if ui.add_enabled(!main, egui::Button::new("Make this the main one")).clicked() {
+                self.try_edit(|p| p.default_calendar = id);
+            }
+            let used = main || self.calendar_is_used(id);
+            let delete = ui.add_enabled(!used, egui::Button::new("Delete calendar"));
+            if delete.on_disabled_hover_text("It is the main one, or a task uses it").clicked() {
+                self.try_edit(|p| p.calendars.retain(|(i, _)| *i != id));
+            }
+        });
         ui.add_space(8.0);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| self.calendar_hours(ui, id, &calendar));
@@ -213,18 +245,6 @@ impl App {
                 self.edit_calendar(id, &key("hours"), |c| c.day_minutes = minutes);
             }
             ui.end_row();
-        });
-
-        ui.horizontal(|ui| {
-            let main = id == self.project.default_calendar;
-            if ui.add_enabled(!main, egui::Button::new("Make this the main one")).clicked() {
-                self.try_edit(|p| p.default_calendar = id);
-            }
-            let used = main || self.calendar_is_used(id);
-            let delete = ui.add_enabled(!used, egui::Button::new("Delete calendar"));
-            if delete.on_disabled_hover_text("It is the main one, or a task uses it").clicked() {
-                self.try_edit(|p| p.calendars.retain(|(i, _)| *i != id));
-            }
         });
     }
 

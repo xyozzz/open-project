@@ -36,6 +36,18 @@ pub struct Project {
     pub tags: Vec<Tag>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<SavedView>,
+    /// Progress is known up to here. Work not done yet cannot be planned before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_date: Option<Time>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baselines: Vec<Baseline>,
+}
+
+/// The dates as they were at one time, to compare with later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Baseline {
+    pub name: String,
+    pub tasks: Vec<(TaskId, Time, Time)>,
 }
 
 /// A label with values to choose from, such as Trade: Bricklayer, Joiner.
@@ -72,6 +84,8 @@ pub struct ViewSettings {
     /// Columns that are not shown.
     pub hidden: Vec<String>,
     pub colour_by: Option<TagId>,
+    /// Name of the baseline shown under the bars.
+    pub baseline: Option<String>,
 }
 
 impl Project {
@@ -108,6 +122,23 @@ pub struct Task {
     /// At most one value for each tag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(TagId, u64)>,
+    #[serde(default, skip_serializing_if = "Progress::is_none")]
+    pub progress: Progress,
+}
+
+/// What has really happened. Once a task has started, links no longer move it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// 0 to 100.
+    pub percent: u8,
+    pub started: Option<Time>,
+    pub finished: Option<Time>,
+}
+
+impl Progress {
+    pub fn is_none(&self) -> bool {
+        *self == Progress::default()
+    }
 }
 
 /// A pause in a task, in working minutes on its calendar.
@@ -130,6 +161,7 @@ impl Task {
             deadline: None,
             splits: vec![],
             tags: vec![],
+            progress: Progress::default(),
         }
     }
 

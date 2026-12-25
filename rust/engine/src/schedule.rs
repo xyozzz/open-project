@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::calendar::{WorkTable, from_minutes, to_minutes};
 use crate::{
-    CalendarId, Constraint, Error, GroupId, LagOn, Link, LinkKind, Project, TaskId, Time, Warning,
+    CalendarId, Constraint, Error, GroupId, LagOn, Link, LinkKind, Project, Task, TaskId, Time,
+    Warning,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +49,10 @@ pub struct TaskDates {
 pub enum Driver {
     ProjectStart,
     Constraint,
+    /// It has started, so this is what really happened.
+    Actual,
+    /// It has not started, so it cannot be before the progress date.
+    ProgressDate,
     /// Index into the project's links.
     Link(usize),
 }
@@ -71,6 +76,8 @@ struct Node<'a> {
     table: &'a WorkTable<'a>,
     /// From start to finish in working minutes, with any pauses.
     duration: i64,
+    /// Where a task that has started is held.
+    started: Option<i64>,
 }
 
 impl Node<'_> {
@@ -174,11 +181,16 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
         if index.insert(task.id, i).is_some() {
             return Err(Error::DuplicateTask(task.id));
         }
-        nodes.push(Node {
+        let mut node = Node {
             table: task.calendar.map_or(Ok(default_table), table)?,
-            duration: task.duration as i64
-                + task.splits_in_use().map(|s| s.gap as i64).sum::<i64>(),
-        });
+            duration: planned_length(task),
+            started: None,
+        };
+        if let Some(started) = started(task) {
+            node.duration = length_once_started(&node, task, started, project.progress_date)?;
+            node.started = Some(node.position(to_minutes(started))?);
+        }
+        nodes.push(node);
     }
 
     let mut edges = Vec::with_capacity(project.links.len());
@@ -228,6 +240,9 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
             }
             _ => {}
         }
+        if let Some(date) = project.progress_date {
+            bounds.push((node.position(to_minutes(date))?, Driver::ProgressDate));
+        }
         let mut position = bounds.iter().map(|b| b.0).max().expect("has the project start");
         if let Some(locked) = locked_position(node, task.constraint)? {
             if position > locked {
@@ -243,6 +258,11 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
             }
             position = locked;
             bounds.push((locked, Driver::Constraint));
+        }
+        if let Some(actual) = node.started {
+            position = actual;
+            bounds.retain(|b| matches!(b.1, Driver::Link(_)));
+            bounds.push((actual, Driver::Actual));
         }
         early[i] = position;
         for (bound, driver) in bounds {
@@ -278,16 +298,27 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
         let latest = |end: i64, positions: &[i64]| -> Result<i64, Error> {
             let mut latest = node.finishing_by(end)?;
             for &e in &outgoing[i] {
+                let to = &project.tasks[edges[e].to];
+                let to_start = matches!(edges[e].kind, LinkKind::FinishToStart | LinkKind::StartToStart);
+                // What has already happened cannot be held up.
+                if to.progress.finished.is_some() || to_start && started(to).is_some() {
+                    continue;
+                }
                 latest = latest.min(edges[e].upper_bound(&nodes, positions[edges[e].to])?);
             }
             Ok(latest)
         };
         late[i] = latest(target, &late)?;
         let limit = match task.constraint {
+            _ if node.started.is_some() => None,
             Constraint::StartNoLater(t) => Some(node.starting_by(to_minutes(t))?),
             Constraint::FinishNoLater(t) => Some(node.finishing_by(to_minutes(t))?),
             _ => None,
         };
+        if task.progress.finished.is_some() {
+            late[i] = early[i]; // nothing can change it now
+            continue;
+        }
         if limit.is_some_and(|limit| early[i] > limit) {
             warnings.push(Warning::ConstraintBroken(task.id));
         }
@@ -295,7 +326,7 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
             late[i] = late[i].min(limit);
         }
         free[i] = node.minutes(early[i], latest(finish, &early)?)?;
-        if task.constraint == Constraint::Alap {
+        if task.constraint == Constraint::Alap && node.started.is_none() {
             planned[i] = latest(finish, &planned)?.max(early[i]);
         }
     }
@@ -309,7 +340,7 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
             warnings.push(Warning::DeadlineMissed(task.id));
         }
         let mut pieces = vec![];
-        if task.splits_in_use().next().is_some() {
+        if task.splits_in_use().next().is_some() && !remeasured(task, project.progress_date) {
             for (from, to) in task.pieces() {
                 pieces.push((
                     from_minutes(node.table.start_at(planned[i] + from)?),
@@ -320,15 +351,16 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
         tasks.insert(
             task.id,
             TaskDates {
-                start: from_minutes(node.start(planned[i])?),
-                finish: from_minutes(planned_finish),
+                // What really happened may be outside working hours.
+                start: started(task).unwrap_or(from_minutes(node.start(planned[i])?)),
+                finish: task.progress.finished.unwrap_or(from_minutes(planned_finish)),
                 early_start: from_minutes(node.start(early[i])?),
                 early_finish: from_minutes(node.finish(early[i])?),
                 late_start: from_minutes(node.start(late[i])?),
                 late_finish: from_minutes(node.finish(late[i])?),
                 total_float,
                 free_float: free[i],
-                critical: total_float <= 0,
+                critical: total_float <= 0 && task.progress.finished.is_none(),
                 drivers: std::mem::take(&mut drivers[i]),
                 pieces,
             },
@@ -338,7 +370,47 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
     Ok(Schedule { finish: from_minutes(finish), tasks, groups, links, warnings })
 }
 
+fn planned_length(task: &Task) -> i64 {
+    task.duration as i64 + task.splits_in_use().map(|s| s.gap as i64).sum::<i64>()
+}
+
+fn started(task: &Task) -> Option<Time> {
+    task.progress.started.or(task.progress.finished)
+}
+
+/// The length comes from what has happened, so the planned pauses no longer mean anything.
+fn remeasured(task: &Task, progress_date: Option<Time>) -> bool {
+    task.progress.finished.is_some()
+        || started(task).is_some_and(|s| progress_date.is_some_and(|date| date > s))
+}
+
+/// What is left of a task goes on from the progress date, however late that makes it.
+fn length_once_started(
+    node: &Node,
+    task: &Task,
+    started: Time,
+    progress_date: Option<Time>,
+) -> Result<i64, Error> {
+    let since = |t: Time| -> Result<i64, Error> {
+        let work = node.table.work_at(to_minutes(t))? - node.table.work_at(to_minutes(started))?;
+        Ok(work.max(0))
+    };
+    if let Some(finished) = task.progress.finished {
+        return since(finished);
+    }
+    match progress_date {
+        Some(date) if date > started => {
+            let left = 100 - task.progress.percent.min(100) as i64;
+            Ok(since(date)? + (task.duration as i64 * left + 99) / 100)
+        }
+        _ => Ok(planned_length(task)),
+    }
+}
+
 fn locked_position(node: &Node, constraint: Constraint) -> Result<Option<i64>, Error> {
+    if node.started.is_some() {
+        return Ok(None);
+    }
     Ok(match constraint {
         Constraint::MustStart(t) => Some(node.position(to_minutes(t))?),
         Constraint::MustFinish(t) => Some(node.finishing_by(to_minutes(t))?),

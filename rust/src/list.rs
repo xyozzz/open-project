@@ -7,6 +7,7 @@ use engine::outline::{end_of, move_down, move_in, move_out, move_up};
 use engine::{Constraint, Driver, Group, GroupId, Item, Line, Project, TagId, Task, TaskId, Warning};
 
 use crate::app::App;
+use crate::progress::percent_of;
 use crate::views::{is_filtering, set_tag, tag_value};
 use crate::text::{
     DATE, Units, explain, link_tasks, read_date, read_duration, read_links, show_duration,
@@ -26,11 +27,15 @@ pub enum Col {
     Spare,
     Calendar,
     Deadline,
+    Done,
+    Started,
+    Finished,
+    Slip,
     Tag(TagId),
 }
 
 impl Col {
-    const ALWAYS: [Col; 8] = [
+    pub const ALWAYS: [Col; 12] = [
         Col::Name,
         Col::Duration,
         Col::Start,
@@ -39,6 +44,10 @@ impl Col {
         Col::Spare,
         Col::Calendar,
         Col::Deadline,
+        Col::Done,
+        Col::Started,
+        Col::Finished,
+        Col::Slip,
     ];
 
     /// How saved views remember a column. Never change these.
@@ -52,6 +61,10 @@ impl Col {
             Col::Spare => "spare",
             Col::Calendar => "calendar",
             Col::Deadline => "deadline",
+            Col::Done => "done",
+            Col::Started => "started",
+            Col::Finished => "finished",
+            Col::Slip => "slip",
             Col::Tag(id) => return format!("tag {}", id.0),
         }
         .into()
@@ -70,6 +83,10 @@ impl Col {
             Col::Spare => "Spare time",
             Col::Calendar => "Calendar",
             Col::Deadline => "Deadline",
+            Col::Done => "Done",
+            Col::Started => "Started",
+            Col::Finished => "Finished",
+            Col::Slip => "Late by",
         }
         .into()
     }
@@ -83,6 +100,10 @@ impl Col {
             Col::Spare => "How late the task can run before the whole job is late",
             Col::Calendar => "The calendar this task works to. Type its name, or clear it for the main one. Make calendars in the Project tab",
             Col::Deadline => "Turns the start date red if the task finishes after this. It never moves the task",
+            Col::Done => "How much of the task is done, like 50%. 100% finishes it, 0 clears its progress",
+            Col::Started => "The day it really started",
+            Col::Finished => "The day it was really finished",
+            Col::Slip => "How much later it finishes than in the baseline chosen in the Format tab",
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
@@ -90,13 +111,15 @@ impl Col {
         match self {
             Col::Name => 170.0,
             Col::Duration => 70.0,
-            Col::Start | Col::Finish | Col::Deadline => 90.0,
+            Col::Start | Col::Finish | Col::Deadline | Col::Started | Col::Finished => 90.0,
+            Col::Done => 60.0,
+            Col::Slip => 80.0,
             Col::After | Col::Calendar | Col::Tag(_) => 100.0,
             Col::Spare => 80.0,
         }
     }
     fn can_edit(self) -> bool {
-        !matches!(self, Col::Finish | Col::Spare)
+        !matches!(self, Col::Finish | Col::Spare | Col::Slip)
     }
 }
 
@@ -116,6 +139,8 @@ pub struct Row {
     pub line: usize,
     /// Its place among the tasks, if it is one. Its number is one more than this.
     pub task: Option<usize>,
+    /// How much of a group's work is done.
+    percent: u8,
 }
 
 pub struct Edit {
@@ -135,8 +160,14 @@ fn editor_id() -> egui::Id {
     egui::Id::unique("task list editor")
 }
 
-fn new_task(project: &Project, name: &str) -> Task {
-    let last = project.tasks.iter().map(|t| t.id.0).max().unwrap_or(0);
+fn day_text(time: engine::Time) -> String {
+    time.format(DATE).to_string()
+}
+
+pub fn new_task(project: &Project, name: &str) -> Task {
+    // A baseline may remember a deleted task, whose number must not be used again.
+    let old = project.baselines.iter().flat_map(|b| b.tasks.iter().map(|t| t.0));
+    let last = project.tasks.iter().map(|t| t.id).chain(old).max().map_or(0, |id| id.0);
     let day = Units::of(project, None).day();
     Task::new(TaskId(last.saturating_add(1)), name, day)
 }
@@ -182,7 +213,14 @@ impl App {
             if let Some(task) = task {
                 shown_at[task] = Some(self.rows.len());
             }
-            self.rows.push(Row { item: line.item, depth: line.depth, line: i, task });
+            let percent = if task.is_none() {
+                let inside = &lines[i..end_of(&lines, i)];
+                let count = inside.iter().filter(|l| matches!(l.item, Item::Task(_))).count();
+                percent_of(self.project.tasks.get(tasks..tasks + count).unwrap_or_default())
+            } else {
+                0
+            };
+            self.rows.push(Row { item: line.item, depth: line.depth, line: i, task, percent });
             if found.is_none() && matches!(line.item, Item::Group(id) if self.closed.contains(&id)) {
                 skip_to = end_of(&lines, i);
             }
@@ -255,6 +293,7 @@ impl App {
                 }
                 (Col::Start, Some(d)) => d.start.format(DATE).to_string(),
                 (Col::Finish, Some(d)) => d.finish.format(DATE).to_string(),
+                (Col::Done, _) => format!("{}%", self.rows[row].percent),
                 (Col::Spare, Some(d)) => show_duration(d.total_float, units),
                 _ => String::new(),
             };
@@ -270,6 +309,18 @@ impl App {
             Col::Start => dates.map(|d| d.start.format(DATE).to_string()).unwrap_or_default(),
             Col::Finish => dates.map(|d| d.finish.format(DATE).to_string()).unwrap_or_default(),
             Col::Spare => dates.map(|d| show_duration(d.total_float, units)).unwrap_or_default(),
+            Col::Done => format!("{}%", task.progress.percent),
+            Col::Started => task.progress.started.map(day_text).unwrap_or_default(),
+            Col::Finished => task.progress.finished.map(day_text).unwrap_or_default(),
+            Col::Slip => self
+                .baseline_dates(task.id)
+                .zip(dates)
+                .zip(self.project.calendar(task.calendar))
+                .map(|((was, now), c)| {
+                    let slip = c.work_between(was.1, now.finish) - c.work_between(now.finish, was.1);
+                    show_duration(slip, units)
+                })
+                .unwrap_or_default(),
             Col::Calendar => {
                 let calendar = task.calendar.and_then(|id| self.project.calendar(Some(id)));
                 calendar.map(|c| c.name.clone()).unwrap_or_default()
@@ -365,7 +416,20 @@ impl App {
                 self.edit(|p| p.tasks[place].deadline = end)
             }
             Col::Tag(tag) => self.edit(|p| set_tag(p, place, tag, text)),
-            Col::Finish | Col::Spare => Ok(()),
+            Col::Done => {
+                let percent = text.trim_end_matches('%').trim();
+                let percent = if percent.is_empty() { Some(0) } else { percent.parse().ok() };
+                let percent = percent.filter(|p: &u8| *p <= 100).ok_or("Type a number from 0 to 100")?;
+                self.set_done(row, percent)
+            }
+            Col::Started | Col::Finished => {
+                let date = read_date(text);
+                if date.is_none() && !text.is_empty() {
+                    return Err("Use day/month/year, like 25/12/2026".into());
+                }
+                self.set_actual(row, col == Col::Finished, date)
+            }
+            Col::Finish | Col::Spare | Col::Slip => Ok(()),
         }
     }
 

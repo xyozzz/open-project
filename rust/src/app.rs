@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -78,6 +78,10 @@ pub struct App {
     pub view_name: String,
     pub new_tag: String,
     pub tags_open: bool,
+    pub baseline_name: String,
+    /// The dates in the baseline being compared with, and its name.
+    pub baseline: HashMap<TaskId, (engine::Time, engine::Time)>,
+    pub baseline_shown: Option<String>,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
     /// The box being typed in, so that a word is undone in one go.
@@ -143,6 +147,9 @@ impl App {
             view_name: String::new(),
             new_tag: String::new(),
             tags_open: false,
+            baseline_name: String::new(),
+            baseline: HashMap::new(),
+            baseline_shown: None,
             undo: vec![],
             redo: vec![],
             typing_in: None,
@@ -198,6 +205,7 @@ impl App {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
         self.check_view();
+        self.refresh_baseline();
         self.refresh_rows();
         self.view.drag = None;
         self.editing = None;
@@ -519,6 +527,9 @@ impl App {
                 }
             });
         });
+        if self.baseline_shown != self.settings.baseline {
+            self.refresh_baseline();
+        }
         if self.tab == "Project" {
             self.finish_edit();
             egui::CentralPanel::default().show(ui, |ui| self.details(ui));
@@ -984,6 +995,19 @@ pub mod tests {
         h.remove_cursor();
         h.run_steps(5);
         h.render().unwrap().save(to.join("House.png")).unwrap();
+        let app = h.state_mut();
+        app.save_baseline("Agreed plan".into());
+        for (row, percent) in [(1, 100), (2, 100), (3, 100), (5, 100), (6, 100), (7, 60), (8, 40)] {
+            app.set_done(row, percent).unwrap();
+        }
+        let date = app.project.start + chrono::TimeDelta::days(21);
+        app.edit(|p| p.progress_date = Some(date)).unwrap();
+        click(&mut h, "View");
+        click(&mut h, "Saved views");
+        click(&mut h, "Progress");
+        h.remove_cursor();
+        h.run_steps(5);
+        h.render().unwrap().save(to.join("Progress.png")).unwrap();
     }
 
     /// Prints the times; the limits are loose, as other work slows the computer down.

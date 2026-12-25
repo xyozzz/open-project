@@ -36,6 +36,8 @@ fn project(durations: &[u32], links: &[Link]) -> Project {
         outline: vec![],
             tags: vec![],
             views: vec![],
+            progress_date: None,
+            baselines: vec![],
     }
 }
 fn small_house() -> Project {
@@ -402,6 +404,52 @@ fn tsk03_split_tasks_keep_their_work_and_pause_between() {
     p.tasks[0].duration = D;
     assert_eq!(get(&schedule(&p).unwrap(), 1).finish, at(5, 17));
     assert!(get(&schedule(&p).unwrap(), 1).pieces.is_empty());
+}
+
+#[test]
+fn progress_moves_what_is_left() {
+    let mut p = project(&[4 * D, 2 * D, D], &[fs(1, 2), fs(2, 3)]);
+    // Half done, but five working days have gone by: two days are left.
+    p.tasks[0].progress = Progress { percent: 50, started: Some(at(5, 8)), finished: None };
+    let s = schedule(&p).unwrap();
+    assert_eq!(get(&s, 1).finish, at(8, 17), "no progress date, so still on plan");
+    p.progress_date = Some(at(12, 8));
+    let s = schedule(&p).unwrap();
+    assert_eq!((get(&s, 1).start, get(&s, 1).finish), (at(5, 8), at(13, 17)));
+    assert_eq!(get(&s, 2).start, at(14, 8));
+    assert_eq!(get(&s, 1).drivers, [Driver::Actual]);
+    assert!(get(&s, 1).critical);
+
+    // Finished tasks stay where they happened, even on a Sunday.
+    p.tasks[0].progress =
+        Progress { percent: 100, started: Some(at(5, 8)), finished: Some(at(11, 15)) };
+    let s = schedule(&p).unwrap();
+    let t = get(&s, 1);
+    assert_eq!((t.finish, t.critical, t.total_float), (at(11, 15), false, 0));
+    assert_eq!(get(&s, 2).start, at(12, 8));
+
+    // Work that has not started cannot be planned in the past.
+    p.progress_date = Some(at(14, 8));
+    let s = schedule(&p).unwrap();
+    assert_eq!((get(&s, 2).start, &get(&s, 2).drivers[..]), (at(14, 8), &[Driver::ProgressDate][..]));
+
+    // Started before the task it waits for had finished: it stays, and holds nothing up.
+    p.tasks[1].progress = Progress { percent: 100, started: Some(at(5, 8)), finished: Some(at(6, 17)) };
+    p.tasks[0].progress = Progress::default();
+    let s = schedule(&p).unwrap();
+    assert_eq!(get(&s, 2).start, at(5, 8));
+    assert!(get(&s, 1).total_float >= 0);
+    assert_eq!(get(&s, 3).start, at(14, 8));
+
+    // A locked or split task that has started follows what happened.
+    let mut p = project(&[4 * D], &[]);
+    p.tasks[0].constraint = Constraint::MustStart(at(20, 8));
+    p.tasks[0].splits = vec![Split { after: D, gap: D }];
+    p.tasks[0].progress = Progress { percent: 25, started: Some(at(6, 8)), finished: None };
+    p.progress_date = Some(at(8, 8));
+    let s = schedule(&p).unwrap();
+    assert_eq!((get(&s, 1).start, get(&s, 1).finish), (at(6, 8), at(12, 17)));
+    assert!(s.warnings.is_empty() && get(&s, 1).pieces.is_empty());
 }
 
 #[test]

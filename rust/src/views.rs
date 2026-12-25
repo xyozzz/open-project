@@ -60,9 +60,19 @@ pub fn set_tag(project: &mut Project, place: usize, tag: TagId, name: &str) {
     task.tags.extend(id.map(|id| (tag, id)));
 }
 
+/// Views that every project has.
+const READY_MADE: [(&str, &[Col]); 2] = [
+    ("Planning", &[Col::Name, Col::Duration, Col::Start, Col::Finish, Col::After, Col::Spare]),
+    (
+        "Progress",
+        &[Col::Name, Col::Start, Col::Finish, Col::Done, Col::Started, Col::Finished, Col::Slip],
+    ),
+];
+
 /// The view of a project just opened. Columns that few people need start hidden.
 pub fn plain_view() -> ViewSettings {
-    let hidden = [Col::Calendar, Col::Deadline].map(Col::key).into();
+    let hidden = [Col::Calendar, Col::Deadline, Col::Done, Col::Started, Col::Finished, Col::Slip];
+    let hidden = hidden.map(Col::key).into();
     ViewSettings { hidden, ..Default::default() }
 }
 
@@ -174,7 +184,12 @@ impl App {
             });
         }
         if ui.add_enabled(is_filtering(&s), egui::Button::new("Show everything")).clicked() {
-            s = ViewSettings { hidden: s.hidden, colour_by: s.colour_by, ..Default::default() };
+            s = ViewSettings {
+                hidden: s.hidden,
+                colour_by: s.colour_by,
+                baseline: s.baseline,
+                ..Default::default()
+            };
             self.filter_dates = FilterDates::default();
         }
         if s != self.settings {
@@ -201,6 +216,15 @@ impl App {
         });
         ui.menu_button("Saved views", |ui| {
             let mut act = None;
+            for (name, columns) in READY_MADE {
+                if ui.button(name).clicked() {
+                    let mut hidden: Vec<String> = Col::ALWAYS.iter().map(|c| c.key()).collect();
+                    hidden.retain(|key| !columns.iter().any(|c| c.key() == *key));
+                    let (colour_by, baseline) = (self.settings.colour_by, self.settings.baseline.clone());
+                    self.set_view(ViewSettings { hidden, colour_by, baseline, ..Default::default() });
+                }
+            }
+            ui.separator();
             for (i, view) in self.project.views.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if ui.button(&view.name).clicked() {
@@ -248,6 +272,15 @@ impl App {
             ui.selectable_value(&mut self.settings.colour_by, None, "Critical or not");
             for tag in &self.project.tags {
                 ui.selectable_value(&mut self.settings.colour_by, Some(tag.id), &tag.name);
+            }
+        });
+        ui.label("Compare with");
+        let names: Vec<String> = self.project.baselines.iter().map(|b| b.name.clone()).collect();
+        let text = self.settings.baseline.clone().unwrap_or("Nothing".into());
+        egui::ComboBox::from_id_salt("baseline").selected_text(text).show_ui(ui, |ui| {
+            ui.selectable_value(&mut self.settings.baseline, None, "Nothing");
+            for name in names {
+                ui.selectable_value(&mut self.settings.baseline, Some(name.clone()), name);
             }
         });
         ui.separator();
@@ -328,6 +361,9 @@ impl App {
         let known = |id: TagId| tags.iter().find(|t| t.id == id);
         self.settings.colour_by = self.settings.colour_by.filter(|id| known(*id).is_some());
         self.settings.tags.retain(|(t, v)| known(*t).is_some_and(|t| t.values.iter().any(|x| x.id == *v)));
+        let baselines = &self.project.baselines;
+        let real = |name: &String| baselines.iter().any(|b| b.name == *name);
+        self.settings.baseline = self.settings.baseline.take().filter(real);
         if matches!(self.cell.col, Col::Tag(id) if known(id).is_none()) {
             self.cell.col = Col::Name;
         }
