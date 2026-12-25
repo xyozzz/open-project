@@ -7,10 +7,12 @@ mod calendars;
 mod chart;
 mod files;
 mod list;
+mod merge;
 mod mistakes;
 mod money;
 mod msproject;
 mod people;
+mod phone;
 mod print;
 mod progress;
 mod risk;
@@ -41,6 +43,7 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         currency: "£".into(),
         guess: engine::usual_guess(),
         model: None,
+        shared: vec![],
     }
 }
 

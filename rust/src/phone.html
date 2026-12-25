@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site progress</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --main: #2563c9; --card: #fff; --page: #f1f3f5; --text: #1b1f24; }
+@media (prefers-color-scheme: dark) { :root { --card: #24282e; --page: #16181b; --text: #eceff2; --main: #5b93ea; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 17px/1.4 system-ui, sans-serif; background: var(--page); color: var(--text); padding-bottom: 90px; }
+header { padding: 14px 16px 6px; }
+h1 { font-size: 21px; margin: 0; }
+small, .dates { opacity: .72; font-size: 14px; }
+input, button, textarea { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--card); }
+button { min-height: 46px; }
+.bar { display: flex; gap: 8px; padding: 6px 16px; }
+.bar > * { flex: 1; min-width: 0; }
+.on, .main { background: var(--main); color: #fff; border-color: var(--main); }
+article { background: var(--card); margin: 10px 12px; border-radius: 14px; padding: 12px 14px; border-left: 6px solid transparent; }
+article.changed { border-left-color: #f08a24; }
+h2 { font-size: 17px; margin: 0; }
+.steps { display: flex; gap: 6px; margin-top: 10px; }
+.steps button { flex: 1; padding: 0; font-size: 15px; }
+.more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.more label { font-size: 14px; }
+.more input, .more textarea { width: 100%; }
+.wide { grid-column: 1 / -1; }
+footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 10px 16px; background: var(--card); border-top: 1px solid var(--line); display: flex; gap: 8px; }
+footer .main { flex: 2; }
+footer button { flex: 1; }
+button:disabled { opacity: .45; }
+p.empty { text-align: center; opacity: .7; padding: 30px; }
+</style>
+</head>
+<body>
+<header><h1 id="job"></h1><small id="made"></small></header>
+<div class="bar"><input id="who" placeholder="Your name" autocomplete="name"><input id="find" type="search" placeholder="Find a task"></div>
+<div class="bar" id="tabs"></div>
+<main id="list"></main>
+<footer><button id="copy">Copy</button><button id="send" class="main"></button></footer>
+<noscript><p class="empty">Open this page in a web browser such as Chrome, Firefox or Safari.</p></noscript>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("data").textContent);
+const place = "open-project " + data.made;
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, "0");
+const day = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+const today = () => day(new Date());
+const show = d => d ? d.split("-").reverse().join("/") : "";
+const soon = () => { const d = new Date(); d.setDate(d.getDate() + 14); return day(d); };
+// What was changed here, by task number. Kept if the page is closed.
+let saved = { who: "", changes: {} };
+try { saved = Object.assign(saved, JSON.parse(localStorage.getItem(place) || "{}")); } catch (e) {}
+const keep = () => { try { localStorage.setItem(place, JSON.stringify(saved)); } catch (e) {} };
+let tab = "Now", open = null;
+
+const was = t => ({ percent: t.percent, started: t.started, finished: t.finished });
+const now = t => Object.assign(was(t), saved.changes[t.id]);
+const same = (t, c) => ["percent", "started", "finished"].every(k => t[k] === c[k]) && !(c.note || "").trim();
+
+function set(t, change) {
+  const c = Object.assign(now(t), change);
+  if (same(t, c)) delete saved.changes[t.id]; else saved.changes[t.id] = c;
+  keep();
+}
+function percent(t, n) {
+  const c = now(t);
+  if (n === 0) return set(t, { percent: 0, started: null, finished: null });
+  const started = c.started || (t.start < today() ? t.start : today());
+  const finished = n === 100 ? c.finished || (today() < started ? started : today()) : null;
+  set(t, { percent: n, started, finished });
+}
+
+function make(tag, props, ...inside) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...inside);
+  return e;
+}
+function card(t) {
+  const c = now(t);
+  const steps = make("div", { className: "steps" });
+  for (const n of [0, 25, 50, 75, 100]) {
+    const b = make("button", { textContent: n === 100 ? "Done" : n + "%", className: c.percent === n ? "on" : "" });
+    b.onclick = () => { percent(t, n); draw(); };
+    steps.append(b);
+  }
+  const state = c.finished ? "Finished " + show(c.finished) : c.started ? c.percent + "% done, started " + show(c.started) : "Not started";
+  const e = make("article", { className: saved.changes[t.id] ? "changed" : "" },
+    make("h2", { textContent: t.name }),
+    make("div", { className: "dates", textContent: [t.group, show(t.start) + " to " + show(t.finish), t.who].filter(Boolean).join(" · ") }),
+    make("div", { textContent: state }), steps);
+  if (open === t.id) {
+    const field = (name, key) => {
+      const input = make("input", { type: "date", value: c[key] || "" });
+      input.max = today();
+      input.onchange = () => {
+        const v = input.value || null, n = now(t);
+        if (key === "started") {
+          if (!v) set(t, { percent: 0, started: null, finished: null });
+          else set(t, { started: v, finished: n.finished && n.finished < v ? v : n.finished });
+        } else if (v) set(t, { finished: v, percent: 100, started: n.started && n.started <= v ? n.started : v });
+        else set(t, { finished: null, percent: n.percent === 100 ? 99 : n.percent });
+        draw();
+      };
+      return make("label", {}, name, input);
+    };
+    const note = make("textarea", { rows: 2, value: c.note || "", placeholder: "Rain, late delivery, someone missing…" });
+    note.oninput = () => { set(t, { note: note.value }); count(); };
+    e.append(make("div", { className: "more" }, field("Really started", "started"), field("Really finished", "finished"),
+      make("label", { className: "wide" }, "Note for the office", note)));
+  } else {
+    const more = make("button", { textContent: c.note ? "Note: " + c.note : "Dates and note", style: "width:100%;margin-top:8px" });
+    more.onclick = () => { open = t.id; draw(); };
+    e.append(more);
+  }
+  return e;
+}
+const tabs = {
+  Now: t => saved.changes[t.id] || !t.finished && t.start <= soon(),
+  Late: t => !now(t).finished && t.finish < today(),
+  All: () => true,
+  Changed: t => saved.changes[t.id],
+};
+let most = 60;
+function count() {
+  const n = Object.keys(saved.changes).length;
+  $("send").textContent = n ? "Send " + n + (n === 1 ? " change" : " changes") : "Nothing to send yet";
+  $("send").disabled = $("copy").disabled = !n;
+}
+function draw() {
+  $("tabs").replaceChildren(...Object.keys(tabs).map(name => {
+    const b = make("button", { textContent: name, className: name === tab ? "on" : "", style: "padding:0" });
+    b.onclick = () => { tab = name; most = 60; draw(); };
+    return b;
+  }));
+  const words = $("find").value.trim().toLowerCase();
+  const found = data.tasks.filter(t => words ? (t.name + " " + t.group).toLowerCase().includes(words) : tabs[tab](t));
+  $("list").replaceChildren(...found.slice(0, most).map(card));
+  if (found.length > most) {
+    const b = make("button", { textContent: "Show more", style: "display:block;margin:12px auto" });
+    b.onclick = () => { most += 60; draw(); };
+    $("list").append(b);
+  }
+  if (!found.length) $("list").append(make("p", { className: "empty", textContent: "Nothing here." }));
+  count();
+}
+function answer() {
+  return JSON.stringify({
+    format: "open-project-progress", version: 1, job: data.job, made: data.made, by: saved.who.trim(), day: today(),
+    tasks: data.tasks.filter(t => saved.changes[t.id]).map(t => {
+      const c = now(t);
+      return { id: t.id, name: t.name, was: was(t), now: { percent: c.percent, started: c.started, finished: c.finished }, note: (c.note || "").trim() };
+    }),
+  }, null, 1);
+}
+$("send").onclick = async () => {
+  const name = "progress " + today() + ".json";
+  const file = new File([answer()], name, { type: "application/json" });
+  // Phones offer email and messages here. Not every phone may share this kind of file.
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { return await navigator.share({ files: [file], title: data.job + " progress" }); }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const link = make("a", { href: URL.createObjectURL(file), download: name });
+  document.body.append(link); link.click(); link.remove();
+  alert("Saved as \"" + name + "\" in your downloads. Send that file to the office.");
+};
+$("copy").onclick = () => {
+  const box = make("textarea", { value: answer() });
+  document.body.append(box); box.select();
+  const done = document.execCommand("copy");
+  box.remove();
+  alert(done ? "Copied. Paste it into a message to the office. They save it as a file ending in .json" : "Could not copy. Use Send instead.");
+};
+$("job").textContent = data.job;
+$("made").textContent = "Plan from " + show(data.day) + ". Works without internet.";
+$("who").value = saved.who;
+$("who").oninput = () => { saved.who = $("who").value; keep(); };
+$("find").oninput = () => { most = 60; draw(); };
+draw();
+</script>
+</body>
+</html>

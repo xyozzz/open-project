@@ -231,6 +231,7 @@ mod tests {
             currency: "£".into(),
         guess: crate::usual_guess(),
         model: None,
+        shared: vec![],
         };
         let (mut lines, mut depth) = (vec![], 0);
         for c in text.chars().filter(|c| *c != ' ') {

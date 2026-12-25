@@ -83,6 +83,7 @@ pub fn plain_view() -> ViewSettings {
         Col::Extra,
         Col::Cost,
         Col::Spent,
+        Col::Notes,
         Col::Range,
     ];
     let hidden = hidden.map(Col::key).into();

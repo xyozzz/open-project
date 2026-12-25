@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,16 @@ pub struct Project {
     /// The file with the 3D model of the building.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The project as it was each time a copy was shared with someone, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<Arc<Shared>>,
+}
+
+/// An older version that a colleague has too, to tell who changed what since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shared {
+    pub id: u64,
+    pub project: Project,
 }
 
 pub fn usual_guess() -> (u16, u16) {
@@ -202,6 +213,8 @@ pub struct Task {
     /// The parts of the 3D model that this task builds, by their own numbers in the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 /// What has really happened. Once a task has started, links no longer move it.
@@ -245,6 +258,7 @@ impl Task {
             spent: None,
             range: None,
             parts: vec![],
+            notes: String::new(),
         }
     }
 

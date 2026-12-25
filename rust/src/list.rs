@@ -38,11 +38,12 @@ pub enum Col {
     Cost,
     Spent,
     Range,
+    Notes,
     Tag(TagId),
 }
 
 impl Col {
-    pub const ALWAYS: [Col; 17] = [
+    pub const ALWAYS: [Col; 18] = [
         Col::Name,
         Col::Duration,
         Col::Start,
@@ -60,6 +61,7 @@ impl Col {
         Col::Cost,
         Col::Spent,
         Col::Range,
+        Col::Notes,
     ];
 
     /// How saved views remember a column. Never change these.
@@ -82,6 +84,7 @@ impl Col {
             Col::Cost => "cost",
             Col::Spent => "spent",
             Col::Range => "range",
+            Col::Notes => "notes",
             Col::Tag(id) => return format!("tag {}", id.0),
         }
         .into()
@@ -109,6 +112,7 @@ impl Col {
             Col::Cost => "Cost",
             Col::Spent => "Spent",
             Col::Range => "Could take",
+            Col::Notes => "Notes",
         }
         .into()
     }
@@ -131,6 +135,7 @@ impl Col {
             Col::Cost => "Worked out for you: the extra cost, and the people, machines and materials at their prices in the Allocation tab",
             Col::Spent => "What it has really cost so far. Left empty, it is taken from how much is done",
             Col::Range => "The shortest and longest it could take, like 4d to 8d. Used by the Risk window",
+            Col::Notes => "Anything worth remembering. Notes sent from site by phone come here too",
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
@@ -142,7 +147,7 @@ impl Col {
             Col::Done => 60.0,
             Col::Slip => 80.0,
             Col::Extra | Col::Cost | Col::Spent => 90.0,
-            Col::Who => 190.0,
+            Col::Who | Col::Notes => 190.0,
             Col::After | Col::Calendar | Col::Range | Col::Tag(_) => 100.0,
             Col::Spare => 80.0,
         }
@@ -204,7 +209,7 @@ pub fn new_task(project: &Project, name: &str) -> Task {
     Task::new(TaskId(last.saturating_add(1)), name, day)
 }
 
-fn constraint_help(constraint: Constraint) -> Option<String> {
+pub fn constraint_help(constraint: Constraint) -> Option<String> {
     let (text, time) = match constraint {
         Constraint::Asap => return None,
         Constraint::Alap => return Some("Set to go as late as possible".into()),
@@ -382,6 +387,7 @@ impl App {
             Col::Extra => show_money(&self.project, task.cost),
             Col::Cost => show_money(&self.project, self.costs[place]),
             Col::Range => self.show_range(place),
+            Col::Notes => task.notes.replace('\n', " / "),
             Col::Spent => task.spent.map(|n| show_money(&self.project, n)).unwrap_or_default(),
             Col::Tag(tag) => {
                 tag_value(&self.project, task, tag).map(|v| v.name.clone()).unwrap_or_default()
@@ -488,6 +494,7 @@ impl App {
             Col::Extra => self.type_cost(place, text),
             Col::Spent => self.type_spent(place, text),
             Col::Range => self.type_range(place, text),
+            Col::Notes => self.edit(|p| p.tasks[place].notes = text.replace(" / ", "\n")),
             Col::Finish | Col::Spare | Col::Slip | Col::Cost => Ok(()),
         }
     }

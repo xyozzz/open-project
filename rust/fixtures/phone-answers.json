@@ -1,0 +1,40 @@
+{
+ "format": "open-project-progress",
+ "version": 1,
+ "job": "Two-storey house",
+ "made": "1798215205314764929",
+ "by": "Sam",
+ "day": "2026-12-25",
+ "tasks": [
+  {
+   "id": 3,
+   "name": "Strip topsoil",
+   "was": {
+    "percent": 0,
+    "started": null,
+    "finished": null
+   },
+   "now": {
+    "percent": 50,
+    "started": "2026-12-25",
+    "finished": null
+   },
+   "note": "Rain <b>all day</b>"
+  },
+  {
+   "id": 7,
+   "name": "Drains",
+   "was": {
+    "percent": 0,
+    "started": null,
+    "finished": null
+   },
+   "now": {
+    "percent": 100,
+    "started": "2026-12-25",
+    "finished": "2026-12-25"
+   },
+   "note": ""
+  }
+ ]
+}

@@ -51,6 +51,7 @@ enum Next {
 pub enum Pick {
     Open,
     Model,
+    Changes,
     /// Holds the suggested file name.
     Save(String),
     /// The suggested name, with the ending it must have.
@@ -62,6 +63,7 @@ pub enum Pick {
 enum Use {
     Open,
     Model,
+    Changes,
     Save,
     Export(Export),
 }
@@ -69,6 +71,9 @@ enum Use {
 /// Other kinds of file that the job can be written to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Export {
+    /// A copy for a colleague.
+    Copy,
+    Phone,
     Pdf,
     MsProject,
     Csv,
@@ -77,6 +82,8 @@ pub enum Export {
 impl Export {
     fn ending(self) -> &'static str {
         match self {
+            Export::Copy => EXTENSION,
+            Export::Phone => "html",
             Export::Pdf => "pdf",
             Export::MsProject => "xml",
             Export::Csv => "csv",
@@ -127,6 +134,8 @@ pub struct App {
     /// Which of the paper sizes to print on.
     pub paper: usize,
     pub building: crate::building::Building,
+    /// Changes from someone else, waiting for a yes or no.
+    pub review: Option<crate::merge::Review>,
     pub risk_open: bool,
     pub risk: crate::risk::Answer,
     pub mistakes_open: bool,
@@ -164,7 +173,7 @@ pub struct App {
     asking: Option<Next>,
     picking: Option<Picking>,
     picker: Picker,
-    error: Option<String>,
+    pub error: Option<String>,
     lost: Vec<Lost>,
     quitting: bool,
     title: String,
@@ -211,6 +220,7 @@ impl App {
             print_open: false,
             paper: 1,
             building: Default::default(),
+            review: None,
             risk_open: false,
             risk: Default::default(),
             mistakes_open: false,
@@ -481,7 +491,9 @@ impl App {
         let pick = match use_ {
             Use::Open => Pick::Open,
             Use::Model => Pick::Model,
+            Use::Changes => Pick::Changes,
             Use::Save => Pick::Save(name(EXTENSION)),
+            Use::Export(Export::Copy) => Pick::Export(format!("Copy of {}", name(EXTENSION)), EXTENSION),
             Use::Export(e) => Pick::Export(name(e.ending()), e.ending()),
         };
         let (send, answer) = channel();
@@ -512,6 +524,7 @@ impl App {
         let ending = match use_ {
             Use::Open => return self.open(&path),
             Use::Model => return self.use_model(&path),
+            Use::Changes => return self.bring_in_changes(&path),
             Use::Save => EXTENSION,
             Use::Export(e) => e.ending(),
         };
@@ -533,8 +546,30 @@ impl App {
         }
     }
 
+    /// Remembers it in every version that undo can go back to, as the copy is out there now.
+    pub fn remember_shared(&mut self, shared: &Arc<engine::Shared>) {
+        for p in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.project]) {
+            p.shared.push(shared.clone());
+        }
+        self.mark_unsaved();
+    }
+
     fn export_to(&mut self, export: Export, path: &Path) {
         let made = match export {
+            Export::Copy => {
+                match self.share_to(path) {
+                    Ok(notice) => self.notice = Some(notice),
+                    Err(e) => self.error = Some(e),
+                }
+                return;
+            }
+            Export::Phone => match &self.result {
+                Ok(schedule) => crate::phone::page(&self.project, schedule).map(|page| {
+                    let how = ". Send it to a phone and open it in the web browser. Its answers come back through File, Bring in changes";
+                    (page.into_bytes(), how.into())
+                }),
+                Err(e) => Err(explain(e, &self.project)),
+            },
             Export::Pdf => self.pdf(PAPERS[self.paper]).map(|pdf| {
                 let pages = if pdf.pages == 1 { "1 page".into() } else { format!("{} pages", pdf.pages) };
                 let more = match pdf.left_out {
@@ -819,6 +854,17 @@ impl App {
             if item(ui, "Save as…", &SAVE_AS) {
                 self.pick(&ctx, Use::Save, None);
             }
+            ui.menu_button("Work together", |ui| {
+                if ui.button("Share a copy…").on_hover_text("For a colleague to work on at the same time as you").clicked() {
+                    self.pick(&ctx, Use::Export(Export::Copy), None);
+                }
+                if ui.button("Page for a phone…").on_hover_text("To mark progress on site").clicked() {
+                    self.pick(&ctx, Use::Export(Export::Phone), None);
+                }
+                if ui.button("Bring in changes…").on_hover_text("From a colleague's copy or a phone").clicked() {
+                    self.pick(&ctx, Use::Changes, None);
+                }
+            });
             ui.menu_button("Save for other programs", |ui| {
                 if ui.button("Microsoft Project (XML)…").clicked() {
                     self.pick(&ctx, Use::Export(Export::MsProject), None);
@@ -841,6 +887,9 @@ impl App {
 
     fn questions(&mut self, ctx: &egui::Context) {
         self.levelling_window(ctx);
+        if self.error.is_none() {
+            self.review_window(ctx);
+        }
         if let Some(error) = &self.error {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
@@ -968,6 +1017,9 @@ fn system_picker(pick: Pick) -> Option<PathBuf> {
             .add_filter("Spreadsheet", &["csv"])
             .pick_file(),
         Pick::Model => window.add_filter("Building model (IFC)", &["ifc"]).pick_file(),
+        Pick::Changes => window
+            .add_filter("A colleague's copy, or answers from a phone", &[EXTENSION, "json"])
+            .pick_file(),
         Pick::Save(name) => own(window).set_file_name(name).save_file(),
         Pick::Export(name, ending) => {
             window.add_filter(ending.to_uppercase(), &[ending]).set_file_name(name).save_file()
@@ -1046,6 +1098,74 @@ pub mod tests {
         menu(&mut h, "Open…");
         wait_for_picker(&mut h);
         assert_eq!(h.state().project, saved);
+    }
+
+    #[test]
+    fn a_colleague_works_on_a_copy() {
+        let dir = TempDir::new("ui-together");
+        let mut h = start(&dir);
+        menu(&mut h, "Open bigger example");
+        let mine = dir.0.join("mine.oplan");
+        assert!(h.state_mut().save_to(mine.clone()));
+        let work = |h: &mut Harness<App>, item: &str, path: &Path| {
+            answer(h, Some(path.to_owned()));
+            click(h, "File");
+            click(h, "Work together");
+            click(h, item);
+            wait_for_picker(h);
+        };
+        work(&mut h, "Share a copy…", &mine);
+        assert!(h.state().error.as_ref().unwrap().contains("your own file"));
+        click(&mut h, "OK");
+        let copy = dir.0.join("copy.oplan");
+        work(&mut h, "Share a copy…", &copy);
+        assert!(h.state().unsaved, "it has to remember the shared version");
+        assert_eq!(h.state().path.as_ref(), Some(&mine), "still working on the same file");
+
+        let other = TempDir::new("ui-together-2");
+        let mut them = start(&other);
+        them.state_mut().open(&copy);
+        them.state_mut().edit(|p| (p.tasks[3].duration, p.tasks[4].name) = (960, "Pour".into())).unwrap();
+        // They share it back, instead of only saving it.
+        work(&mut them, "Share a copy…", &dir.0.join("back.oplan"));
+        h.state_mut().edit(|p| (p.tasks[3].duration, p.tasks[5].cost) = (480, 7.0)).unwrap();
+
+        work(&mut h, "Bring in changes…", &dir.0.join("back.oplan"));
+        let review = h.state().review.as_ref().unwrap();
+        assert_eq!(review.changes.iter().map(|c| c.clash).collect::<Vec<_>>(), [true, false]);
+        click(&mut h, "Bring in ticked");
+        let p = &h.state().project;
+        assert_eq!((p.tasks[3].duration, p.tasks[4].name.as_str(), p.tasks[5].cost), (480, "Pour", 7.0));
+        work(&mut h, "Bring in changes…", &dir.0.join("back.oplan"));
+        assert!(h.state().review.is_none(), "nothing new the second time");
+        h.state_mut().step_back();
+        assert_ne!(h.state().project.tasks[4].name, "Pour");
+
+        // Links that only go round in a loop when both sides are put together.
+        let p = &h.state().project;
+        let (a, b) = (p.tasks[1].id, p.tasks[31].id);
+        let mut theirs = p.clone();
+        theirs.links.retain(|l| l.to != b);
+        theirs.links.push(engine::Link::new(b, a, engine::LinkKind::FinishToStart));
+        theirs.links.retain(|l| l.from != a);
+        if engine::schedule(&theirs).is_ok() {
+            files::save(&dir.0.join("loop.oplan"), &theirs).unwrap();
+            work(&mut h, "Bring in changes…", &dir.0.join("loop.oplan"));
+            let review = h.state_mut().review.as_mut().unwrap();
+            review.changes.iter_mut().for_each(|c| c.take = c.text == "New link");
+            let before = h.state().project.clone();
+            click(&mut h, "Bring in ticked");
+            assert!(h.state().error.as_ref().unwrap().contains("wait for each other forever"), "{:?}", h.state().error);
+            click(&mut h, "OK");
+            click(&mut h, "Cancel");
+            assert_eq!(h.state().project, before);
+        } else {
+            panic!("the test needs a job without a loop");
+        }
+
+        let page = dir.0.join("page.html");
+        work(&mut h, "Page for a phone…", &page);
+        assert!(std::fs::read_to_string(page).unwrap().contains("Dig foundations"));
     }
 
     #[test]
@@ -1339,6 +1459,22 @@ pub mod tests {
             slider(&mut h, day);
             h.render().unwrap().save(to.join(format!("Bim{day}.png"))).unwrap();
         }
+        let app = h.state_mut();
+        app.tab = "Home";
+        let mut theirs = app.project.clone();
+        theirs.tasks[3].duration = 960;
+        theirs.tasks[3].name = "Dig deeper foundations".into();
+        theirs.tasks[9].progress = engine::Progress { percent: 50, started: Some(theirs.start), finished: None };
+        theirs.tasks[14].notes = "Tiles come on Tuesday".into();
+        theirs.tasks.push(crate::list::new_task(&theirs, "Paint the gate"));
+        let base = app.project.clone();
+        app.project.tasks[3].duration = 480;
+        app.review = Some(crate::merge::compare(&base, &app.project, &theirs, "Copy of House.oplan".into()));
+        h.run_steps(3);
+        h.render().unwrap().save(to.join("Together.png")).unwrap();
+        h.state_mut().review = None;
+        let page = crate::phone::page(&h.state().project, h.state().result.as_ref().unwrap()).unwrap();
+        std::fs::write(to.join("phone.html"), page).unwrap();
         for (name, project) in [("house", files::big_example().unwrap()), ("small", example())] {
             let app = h.state_mut();
             app.show_project(project, None);

@@ -42,6 +42,7 @@ fn project(durations: &[u32], links: &[Link]) -> Project {
         currency: "£".into(),
         guess: engine::usual_guess(),
         model: None,
+        shared: vec![],
     }
 }
 fn small_house() -> Project {

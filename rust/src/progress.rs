@@ -2,7 +2,7 @@
 
 use chrono::{NaiveDate, NaiveTime};
 use eframe::egui;
-use engine::{Baseline, Progress, Task, TaskId, Time};
+use engine::{Baseline, Progress, Project, Task, TaskId, Time};
 
 use crate::app::App;
 use crate::money::read_money;
@@ -12,6 +12,13 @@ pub fn percent_of(tasks: &[Task]) -> u8 {
     let all: u64 = tasks.iter().map(|t| t.duration as u64).sum();
     let done: u64 = tasks.iter().map(|t| t.duration as u64 * t.progress.percent as u64).sum();
     done.checked_div(all).unwrap_or(0) as u8
+}
+
+/// The time that work on this task begins or ends on a day, or midday on a day off.
+pub fn work_time(project: &Project, task: &Task, date: NaiveDate, finish: bool) -> Time {
+    let shifts = project.calendar(task.calendar).map_or(&[][..], |c| c.shifts_on(date));
+    let minute = if finish { shifts.last().map(|s| s.end) } else { shifts.first().map(|s| s.start) };
+    date.and_time(NaiveTime::MIN) + chrono::TimeDelta::minutes(minute.map_or(720, |m| m as i64))
 }
 
 impl App {
@@ -38,18 +45,8 @@ impl App {
     pub fn set_actual(&mut self, row: usize, finish: bool, date: Option<NaiveDate>) -> Result<(), String> {
         let Some(place) = self.task_on(row) else { return Ok(()) };
         let task = &self.project.tasks[place];
-        // The hours come from the calendar: the first of the day, or the last.
-        let on = |d: NaiveDate| {
-            let shifts = self.project.calendar(task.calendar).map_or(&[][..], |c| c.shifts_on(d));
-            let minute = if finish { shifts.last().map(|s| s.end) } else { shifts.first().map(|s| s.start) };
-            let midday = NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default();
-            match minute {
-                Some(m) => d.and_time(NaiveTime::MIN) + chrono::TimeDelta::minutes(m as i64),
-                None => d.and_time(midday),
-            }
-        };
         let mut progress = task.progress;
-        let time = date.map(on);
+        let time = date.map(|d| work_time(&self.project, task, d, finish));
         if finish {
             progress.finished = time;
             if time.is_some() {
