@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, ViewportCommand};
-use engine::{GroupId, Project, Schedule, TaskId, ViewSettings};
+use engine::{CalendarId, GroupId, Project, Schedule, TaskId, ViewSettings};
 
 use crate::files::{self, EXTENSION, Lost, Recovery};
 use crate::chart::View;
 use crate::list::{Cell, Col, Edit, Row};
-use crate::text::{DATE, explain, read_date, show_links};
-use crate::views::{FilterDates, is_filtering};
+use crate::text::{DATE, explain, show_links};
+use crate::views::{FilterDates, is_filtering, plain_view};
 use crate::{example, new_project};
 
 const TABS: [&str; 6] = ["Home", "View", "Project", "Allocation", "BIM", "Format"];
@@ -36,6 +36,7 @@ const REDO_KEY_2: KeyboardShortcut =
 enum Next {
     New,
     Example,
+    BigExample,
     ChooseFile,
     Open(PathBuf),
     Quit,
@@ -80,7 +81,7 @@ pub struct App {
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
     /// The box being typed in, so that a word is undone in one go.
-    typing_in: Option<&'static str>,
+    typing_in: Option<String>,
 
     pub cell: Cell,
     /// The other end of the selected rows. Usually the same row as `cell`.
@@ -93,7 +94,11 @@ pub struct App {
     /// Keys the list has not dealt with yet, when many arrive at once.
     pub later: Vec<egui::Event>,
 
-    start_text: String,
+    pub start_text: String,
+    /// The calendar being looked at.
+    pub calendar: CalendarId,
+    /// A new holiday as typed: first day, last day and hours.
+    pub holiday: [String; 3],
     pub path: Option<PathBuf>,
     pub unsaved: bool,
 
@@ -132,7 +137,7 @@ impl App {
             closed: HashSet::new(),
             anchor: 0,
             view: View::default(),
-            settings: ViewSettings::default(),
+            settings: plain_view(),
             filter_dates: FilterDates::default(),
             keep: HashSet::new(),
             view_name: String::new(),
@@ -147,6 +152,8 @@ impl App {
             notice: None,
             later: vec![],
             start_text: String::new(),
+            calendar: CalendarId(1),
+            holiday: Default::default(),
             path: None,
             unsaved: false,
             asking: None,
@@ -170,7 +177,7 @@ impl App {
         project.tidy();
         self.closed.clear();
         self.keep.clear();
-        self.settings = ViewSettings::default();
+        self.settings = plain_view();
         self.filter_dates = FilterDates::default();
         self.result = engine::schedule(&project);
         self.project = project;
@@ -241,9 +248,9 @@ impl App {
     }
 
     /// Like `try_edit`, for a box that changes the project on every key press.
-    pub fn edit_typing(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
+    pub fn edit_typing(&mut self, name: &str, change: impl FnOnce(&mut Project)) {
         self.notice = None;
-        let same = self.typing_in == Some(name);
+        let same = self.typing_in.as_deref() == Some(name);
         // Making room first means that an edit always makes the history longer.
         let before = if same { self.undo.pop() } else { None };
         if self.undo.len() == UNDO {
@@ -260,7 +267,7 @@ impl App {
             self.undo.push(before);
         }
         if same || edited {
-            self.typing_in = Some(name);
+            self.typing_in = Some(name.into());
         }
     }
 
@@ -350,6 +357,10 @@ impl App {
         match next {
             Next::New => self.show_project(new_project(), None),
             Next::Example => self.show_project(example(), None),
+            Next::BigExample => match files::big_example() {
+                Ok(project) => self.show_project(project, None),
+                Err(e) => self.error = Some(e),
+            },
             Next::ChooseFile => self.pick(ctx, false, None),
             Next::Open(path) => self.open(&path),
             Next::Quit => {
@@ -492,6 +503,9 @@ impl App {
                 if let (Ok(s), false) = (&self.result, self.project.tasks.is_empty()) {
                     ui.separator();
                     ui.label(format!("Job finishes {}", s.finish.format(DATE)));
+                    if let Some(limit) = self.project.required_finish.filter(|_| self.is_late()) {
+                        ui.colored_label(Color32::RED, format!("Late: must finish by {}", limit.format(DATE)));
+                    }
                 }
                 if is_filtering(&self.settings) {
                     ui.separator();
@@ -576,6 +590,9 @@ impl App {
             if ui.button("Open example").clicked() {
                 self.request(&ctx, Next::Example);
             }
+            if ui.button("Open bigger example").clicked() {
+                self.request(&ctx, Next::BigExample);
+            }
             ui.separator();
             if item(ui, "Save", &SAVE) {
                 self.save(&ctx, None);
@@ -589,55 +606,6 @@ impl App {
             if ui.button("Quit").clicked() {
                 self.request(&ctx, Next::Quit);
             }
-        });
-    }
-
-    fn details(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Project details");
-        ui.add_space(8.0);
-        egui::Grid::new("details").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            let label = ui.label("Name");
-            let mut name = self.project.name.clone();
-            if ui.text_edit_singleline(&mut name).labelled_by(label.id).changed() {
-                self.edit_typing("name", |p| p.name = name);
-            }
-            ui.end_row();
-
-            let label = ui.label("Start date");
-            ui.horizontal(|ui| {
-                let date = read_date(&self.start_text);
-                let mut edit = egui::TextEdit::singleline(&mut self.start_text).desired_width(90.0);
-                let used = date == Some(self.project.start.date());
-                if !used {
-                    edit = edit.text_color(Color32::RED);
-                }
-                if ui.add(edit).labelled_by(label.id).changed()
-                    && let Some(date) = read_date(&self.start_text)
-                    && date != self.project.start.date()
-                {
-                    let typed = self.start_text.clone();
-                    self.edit_typing("start", |p| p.start = date.and_time(p.start.time()));
-                    self.start_text = typed; // not tidied up halfway through typing
-                }
-                if date.is_none() {
-                    ui.colored_label(Color32::RED, "Use day/month/year, like 25/12/2026");
-                } else if !used {
-                    ui.colored_label(Color32::RED, "Not used, see the message below");
-                }
-            });
-            ui.end_row();
-
-            ui.label("Tasks");
-            ui.label(self.project.tasks.len().to_string());
-            ui.end_row();
-
-            ui.label("Finish date");
-            match &self.result {
-                Ok(_) if self.project.tasks.is_empty() => ui.label("No tasks yet"),
-                Ok(s) => ui.label(s.finish.format(DATE).to_string()),
-                Err(e) => ui.colored_label(Color32::RED, explain(e, &self.project)),
-            };
-            ui.end_row();
         });
     }
 
@@ -1002,13 +970,20 @@ pub mod tests {
                 app.select(5, Col::Name);
                 app.edit(|p| p.tasks[1].splits = vec![engine::Split { after: 960, gap: 960 }]).unwrap();
             }
+            h.state_mut().tags_open = tab == "Format";
             if tab == "Format" {
                 h.state_mut().settings.colour_by = Some(engine::TagId(1));
-                h.state_mut().tags_open = true;
             }
             h.run_steps(5);
             h.render().unwrap().save(to.join(format!("{tab}.png"))).unwrap();
         }
+        h.state_mut().unsaved = false;
+        h.state_mut().tab = "Home";
+        h.set_size(egui::vec2(1300.0, 1000.0));
+        menu(&mut h, "Open bigger example");
+        h.remove_cursor();
+        h.run_steps(5);
+        h.render().unwrap().save(to.join("House.png")).unwrap();
     }
 
     /// Prints the times; the limits are loose, as other work slows the computer down.

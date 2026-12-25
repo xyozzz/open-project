@@ -60,6 +60,12 @@ pub fn set_tag(project: &mut Project, place: usize, tag: TagId, name: &str) {
     task.tags.extend(id.map(|id| (tag, id)));
 }
 
+/// The view of a project just opened. Columns that few people need start hidden.
+pub fn plain_view() -> ViewSettings {
+    let hidden = [Col::Calendar, Col::Deadline].map(Col::key).into();
+    ViewSettings { hidden, ..Default::default() }
+}
+
 impl App {
     fn matches(&self, task: &Task) -> bool {
         let s = &self.settings;
@@ -470,7 +476,7 @@ mod tests {
         let path = dir.0.join("views.oplan");
         crate::files::save(&path, &h.state().project).unwrap();
         h.state_mut().open(&path);
-        assert_eq!(h.state().settings, ViewSettings::default());
+        assert_eq!(h.state().settings, plain_view());
         click(&mut h, "View");
         click(&mut h, "Saved views");
         click(&mut h, "Joiners");

@@ -24,12 +24,22 @@ pub enum Col {
     Finish,
     After,
     Spare,
+    Calendar,
+    Deadline,
     Tag(TagId),
 }
 
 impl Col {
-    const ALWAYS: [Col; 6] =
-        [Col::Name, Col::Duration, Col::Start, Col::Finish, Col::After, Col::Spare];
+    const ALWAYS: [Col; 8] = [
+        Col::Name,
+        Col::Duration,
+        Col::Start,
+        Col::Finish,
+        Col::After,
+        Col::Spare,
+        Col::Calendar,
+        Col::Deadline,
+    ];
 
     /// How saved views remember a column. Never change these.
     pub fn key(self) -> String {
@@ -40,6 +50,8 @@ impl Col {
             Col::Finish => "finish",
             Col::After => "after",
             Col::Spare => "spare",
+            Col::Calendar => "calendar",
+            Col::Deadline => "deadline",
             Col::Tag(id) => return format!("tag {}", id.0),
         }
         .into()
@@ -56,6 +68,8 @@ impl Col {
             Col::Finish => "Finish",
             Col::After => "Comes after",
             Col::Spare => "Spare time",
+            Col::Calendar => "Calendar",
+            Col::Deadline => "Deadline",
         }
         .into()
     }
@@ -67,6 +81,8 @@ impl Col {
             Col::Finish => "Worked out for you",
             Col::After => "Row numbers this task waits for, like 2, 3.\n3SS starts with task 3, 3FF finishes with it, 3FS+2d waits 2 days after it",
             Col::Spare => "How late the task can run before the whole job is late",
+            Col::Calendar => "The calendar this task works to. Type its name, or clear it for the main one. Make calendars in the Project tab",
+            Col::Deadline => "Turns the start date red if the task finishes after this. It never moves the task",
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
@@ -74,8 +90,8 @@ impl Col {
         match self {
             Col::Name => 170.0,
             Col::Duration => 70.0,
-            Col::Start | Col::Finish => 90.0,
-            Col::After | Col::Tag(_) => 100.0,
+            Col::Start | Col::Finish | Col::Deadline => 90.0,
+            Col::After | Col::Calendar | Col::Tag(_) => 100.0,
             Col::Spare => 80.0,
         }
     }
@@ -254,6 +270,13 @@ impl App {
             Col::Start => dates.map(|d| d.start.format(DATE).to_string()).unwrap_or_default(),
             Col::Finish => dates.map(|d| d.finish.format(DATE).to_string()).unwrap_or_default(),
             Col::Spare => dates.map(|d| show_duration(d.total_float, units)).unwrap_or_default(),
+            Col::Calendar => {
+                let calendar = task.calendar.and_then(|id| self.project.calendar(Some(id)));
+                calendar.map(|c| c.name.clone()).unwrap_or_default()
+            }
+            Col::Deadline => {
+                task.deadline.map(|d| d.format(DATE).to_string()).unwrap_or_default()
+            }
             Col::Tag(tag) => {
                 tag_value(&self.project, task, tag).map(|v| v.name.clone()).unwrap_or_default()
             }
@@ -319,6 +342,27 @@ impl App {
                     p.links.retain(|l| l.to != id);
                     p.links.extend(links);
                 })
+            }
+            Col::Calendar => {
+                let calendars = &self.project.calendars;
+                let same = |name: &str| name.to_lowercase() == text.to_lowercase();
+                let calendar = match calendars.iter().find(|(_, c)| same(&c.name)) {
+                    _ if text.is_empty() => None,
+                    Some((id, _)) => Some(*id),
+                    None => {
+                        let names: Vec<&str> = calendars.iter().map(|(_, c)| c.name.as_str()).collect();
+                        return Err(format!("Type one of: {}", names.join(", ")));
+                    }
+                };
+                self.edit(|p| p.tasks[place].calendar = calendar)
+            }
+            Col::Deadline => {
+                let date = read_date(text);
+                if date.is_none() && !text.is_empty() {
+                    return Err("Use day/month/year, like 25/12/2026".into());
+                }
+                let end = date.and_then(|d| d.and_hms_opt(23, 59, 0));
+                self.edit(|p| p.tasks[place].deadline = end)
             }
             Col::Tag(tag) => self.edit(|p| set_tag(p, place, tag, text)),
             Col::Finish | Col::Spare => Ok(()),

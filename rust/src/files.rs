@@ -38,9 +38,18 @@ pub fn save(path: &Path, project: &Project) -> Result<(), String> {
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {
-    let name = path.display();
+    let name = path.display().to_string();
     let text = fs::read(path).map_err(|e| format!("Could not open {name}: {e}"))?;
-    match serde_json::from_slice::<Header>(&text) {
+    read(&text, &name)
+}
+
+/// The two-storey house that comes with the app.
+pub fn big_example() -> Result<Project, String> {
+    read(include_bytes!("../fixtures/house.oplan"), "The example")
+}
+
+fn read(text: &[u8], name: &str) -> Result<Project, String> {
+    match serde_json::from_slice::<Header>(text) {
         Ok(h) if h.format == FORMAT && h.version <= VERSION => {}
         Ok(h) if h.format == FORMAT => {
             return Err(format!("{name} was made by a newer version of Open Project."));
@@ -48,7 +57,7 @@ pub fn load(path: &Path) -> Result<Project, String> {
         _ => return Err(format!("{name} is not an Open Project file, or it is damaged.")),
     }
     let body: Body =
-        serde_json::from_slice(&text).map_err(|e| format!("{name} is damaged: {e}"))?;
+        serde_json::from_slice(text).map_err(|e| format!("{name} is damaged: {e}"))?;
     Ok(body.project)
 }
 
@@ -241,6 +250,21 @@ pub mod tests {
         let (mut copy, old) = (json(&copy), json(Path::new(V1)));
         copy["version"] = old["version"].clone();
         assert_eq!(copy, old);
+    }
+
+    /// The expected dates came from a separate program that walks the clock a minute at a time.
+    #[test]
+    fn a_real_house_gets_the_right_dates() {
+        let project = big_example().unwrap();
+        let schedule = engine::schedule(&project).unwrap();
+        let expected: Vec<(engine::Time, engine::Time)> =
+            serde_json::from_str(include_str!("../fixtures/house-dates.json")).unwrap();
+        assert_eq!(expected.len(), project.tasks.len());
+        for (task, dates) in project.tasks.iter().zip(expected) {
+            let got = &schedule.tasks[&task.id];
+            assert_eq!((got.start, got.finish), dates, "{}", task.name);
+        }
+        assert_eq!(schedule.warnings, []);
     }
 
     #[test]

@@ -1,0 +1,1206 @@
+{
+ "format": "open-project",
+ "version": 2,
+ "project": {
+  "name": "Two-storey house",
+  "start": "2027-02-01T08:00:00",
+  "required_finish": null,
+  "default_calendar": 1,
+  "calendars": [
+   [
+    1,
+    {
+     "name": "Site week",
+     "week": [
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [],
+      []
+     ],
+     "exceptions": [
+      {
+       "from": "2027-03-26",
+       "to": "2027-03-29",
+       "shifts": []
+      },
+      {
+       "from": "2027-05-03",
+       "to": "2027-05-03",
+       "shifts": []
+      },
+      {
+       "from": "2027-05-31",
+       "to": "2027-05-31",
+       "shifts": []
+      }
+     ],
+     "day_minutes": 480
+    }
+   ],
+   [
+    2,
+    {
+     "name": "Six day week",
+     "week": [
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 720
+       },
+       {
+        "start": 780,
+        "end": 1020
+       }
+      ],
+      [
+       {
+        "start": 480,
+        "end": 780
+       }
+      ],
+      []
+     ],
+     "exceptions": [
+      {
+       "from": "2027-03-26",
+       "to": "2027-03-29",
+       "shifts": []
+      },
+      {
+       "from": "2027-05-03",
+       "to": "2027-05-03",
+       "shifts": []
+      },
+      {
+       "from": "2027-05-31",
+       "to": "2027-05-31",
+       "shifts": []
+      }
+     ],
+     "day_minutes": 480
+    }
+   ],
+   [
+    3,
+    {
+     "name": "Every hour",
+     "week": [
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ],
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ],
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ],
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ],
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ],
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ],
+      [
+       {
+        "start": 0,
+        "end": 1440
+       }
+      ]
+     ],
+     "exceptions": [],
+     "day_minutes": 1440
+    }
+   ]
+  ],
+  "groups": [
+   {
+    "id": 1,
+    "name": "Getting ready",
+    "parent": null
+   },
+   {
+    "id": 2,
+    "name": "Groundworks",
+    "parent": null
+   },
+   {
+    "id": 3,
+    "name": "Walls and roof",
+    "parent": null
+   },
+   {
+    "id": 4,
+    "name": "Inside",
+    "parent": null
+   },
+   {
+    "id": 5,
+    "name": "Outside",
+    "parent": null
+   },
+   {
+    "id": 6,
+    "name": "Finishing",
+    "parent": null
+   }
+  ],
+  "tasks": [
+   {
+    "id": 1,
+    "name": "Start on site",
+    "group": 1,
+    "duration": 0,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null
+   },
+   {
+    "id": 2,
+    "name": "Set up site and fences",
+    "group": 1,
+    "duration": 1440,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 3,
+    "name": "Strip topsoil",
+    "group": 1,
+    "duration": 960,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "id": 4,
+    "name": "Dig foundations",
+    "group": 2,
+    "duration": 1920,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "id": 5,
+    "name": "Pour foundations",
+    "group": 2,
+    "duration": 480,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "id": 6,
+    "name": "Foundation concrete sets",
+    "group": 2,
+    "duration": 4320,
+    "calendar": 3,
+    "constraint": "Asap",
+    "deadline": null
+   },
+   {
+    "id": 7,
+    "name": "Drains",
+    "group": 2,
+    "duration": 2400,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "id": 8,
+    "name": "Ground floor slab",
+    "group": 2,
+    "duration": 1440,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "id": 9,
+    "name": "Slab sets",
+    "group": 2,
+    "duration": 5760,
+    "calendar": 3,
+    "constraint": "Asap",
+    "deadline": null
+   },
+   {
+    "id": 10,
+    "name": "Brickwork to first floor",
+    "group": 3,
+    "duration": 4800,
+    "calendar": 2,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      3
+     ]
+    ]
+   },
+   {
+    "id": 11,
+    "name": "First floor joists",
+    "group": 3,
+    "duration": 1440,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "id": 12,
+    "name": "Brickwork to roof",
+    "group": 3,
+    "duration": 4800,
+    "calendar": 2,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      3
+     ]
+    ]
+   },
+   {
+    "id": 13,
+    "name": "Scaffolding up",
+    "group": 3,
+    "duration": 960,
+    "calendar": null,
+    "constraint": {
+     "StartNoEarlier": "2027-03-22T00:00:00"
+    },
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 14,
+    "name": "Roof timbers",
+    "group": 3,
+    "duration": 2400,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "id": 15,
+    "name": "Roof tiles",
+    "group": 3,
+    "duration": 2880,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      5
+     ]
+    ]
+   },
+   {
+    "id": 16,
+    "name": "Windows and outside doors",
+    "group": 3,
+    "duration": 1920,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "id": 17,
+    "name": "Watertight",
+    "group": 3,
+    "duration": 0,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null
+   },
+   {
+    "id": 18,
+    "name": "Pipes first fix",
+    "group": 4,
+    "duration": 2400,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      6
+     ]
+    ]
+   },
+   {
+    "id": 19,
+    "name": "Wiring first fix",
+    "group": 4,
+    "duration": 2880,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      7
+     ]
+    ]
+   },
+   {
+    "id": 20,
+    "name": "Plaster",
+    "group": 4,
+    "duration": 3840,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      8
+     ]
+    ]
+   },
+   {
+    "id": 21,
+    "name": "Plaster dries",
+    "group": 4,
+    "duration": 10080,
+    "calendar": 3,
+    "constraint": "Asap",
+    "deadline": null
+   },
+   {
+    "id": 22,
+    "name": "Kitchen",
+    "group": 4,
+    "duration": 2400,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "id": 23,
+    "name": "Bathrooms",
+    "group": 4,
+    "duration": 2880,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      6
+     ]
+    ]
+   },
+   {
+    "id": 24,
+    "name": "Wiring second fix",
+    "group": 4,
+    "duration": 1920,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      7
+     ]
+    ]
+   },
+   {
+    "id": 25,
+    "name": "Decorate",
+    "group": 4,
+    "duration": 4320,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      9
+     ]
+    ]
+   },
+   {
+    "id": 26,
+    "name": "Floors",
+    "group": 4,
+    "duration": 1440,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 27,
+    "name": "Scaffolding down",
+    "group": 5,
+    "duration": 480,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 28,
+    "name": "Driveway",
+    "group": 5,
+    "duration": 2400,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "id": 29,
+    "name": "Garden and fences",
+    "group": 5,
+    "duration": 2880,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 30,
+    "name": "Final checks",
+    "group": 6,
+    "duration": 960,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 31,
+    "name": "Fix snags",
+    "group": 6,
+    "duration": 1440,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null,
+    "tags": [
+     [
+      1,
+      1
+     ]
+    ]
+   },
+   {
+    "id": 32,
+    "name": "Hand over the keys",
+    "group": 6,
+    "duration": 0,
+    "calendar": null,
+    "constraint": "Asap",
+    "deadline": null
+   }
+  ],
+  "links": [
+   {
+    "from": 1,
+    "to": 2,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 2,
+    "to": 3,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 3,
+    "to": 4,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 4,
+    "to": 5,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 5,
+    "to": 6,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 4,
+    "to": 7,
+    "kind": "StartToStart",
+    "lag": 960,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 6,
+    "to": 8,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 7,
+    "to": 8,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 8,
+    "to": 9,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 9,
+    "to": 10,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 10,
+    "to": 11,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 11,
+    "to": 12,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 10,
+    "to": 13,
+    "kind": "FinishToFinish",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 12,
+    "to": 14,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 14,
+    "to": 15,
+    "kind": "FinishToStart",
+    "lag": -480,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 12,
+    "to": 16,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 15,
+    "to": 16,
+    "kind": "StartToStart",
+    "lag": 960,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 15,
+    "to": 17,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 16,
+    "to": 17,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 17,
+    "to": 18,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 17,
+    "to": 19,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 18,
+    "to": 19,
+    "kind": "StartToStart",
+    "lag": 480,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 18,
+    "to": 20,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 19,
+    "to": 20,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 20,
+    "to": 21,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 21,
+    "to": 22,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 21,
+    "to": 23,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 21,
+    "to": 24,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 22,
+    "to": 24,
+    "kind": "FinishToFinish",
+    "lag": 480,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 21,
+    "to": 25,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 23,
+    "to": 25,
+    "kind": "FinishToFinish",
+    "lag": 960,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 24,
+    "to": 25,
+    "kind": "FinishToFinish",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 25,
+    "to": 26,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 15,
+    "to": 27,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 16,
+    "to": 27,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 27,
+    "to": 28,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 28,
+    "to": 29,
+    "kind": "StartToStart",
+    "lag": 1440,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 26,
+    "to": 30,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 28,
+    "to": 30,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 29,
+    "to": 30,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 30,
+    "to": 31,
+    "kind": "FinishToStart",
+    "lag": 480,
+    "lag_on": "Successor"
+   },
+   {
+    "from": 31,
+    "to": 32,
+    "kind": "FinishToStart",
+    "lag": 0,
+    "lag_on": "Successor"
+   }
+  ],
+  "outline": [
+   {
+    "Group": 1
+   },
+   {
+    "Task": 1
+   },
+   {
+    "Task": 2
+   },
+   {
+    "Task": 3
+   },
+   {
+    "Group": 2
+   },
+   {
+    "Task": 4
+   },
+   {
+    "Task": 5
+   },
+   {
+    "Task": 6
+   },
+   {
+    "Task": 7
+   },
+   {
+    "Task": 8
+   },
+   {
+    "Task": 9
+   },
+   {
+    "Group": 3
+   },
+   {
+    "Task": 10
+   },
+   {
+    "Task": 11
+   },
+   {
+    "Task": 12
+   },
+   {
+    "Task": 13
+   },
+   {
+    "Task": 14
+   },
+   {
+    "Task": 15
+   },
+   {
+    "Task": 16
+   },
+   {
+    "Task": 17
+   },
+   {
+    "Group": 4
+   },
+   {
+    "Task": 18
+   },
+   {
+    "Task": 19
+   },
+   {
+    "Task": 20
+   },
+   {
+    "Task": 21
+   },
+   {
+    "Task": 22
+   },
+   {
+    "Task": 23
+   },
+   {
+    "Task": 24
+   },
+   {
+    "Task": 25
+   },
+   {
+    "Task": 26
+   },
+   {
+    "Group": 5
+   },
+   {
+    "Task": 27
+   },
+   {
+    "Task": 28
+   },
+   {
+    "Task": 29
+   },
+   {
+    "Group": 6
+   },
+   {
+    "Task": 30
+   },
+   {
+    "Task": 31
+   },
+   {
+    "Task": 32
+   }
+  ],
+  "tags": [
+   {
+    "id": 1,
+    "name": "Trade",
+    "values": [
+     {
+      "id": 1,
+      "name": "General",
+      "colour": [
+       70,
+       130,
+       200
+      ]
+     },
+     {
+      "id": 2,
+      "name": "Groundworks",
+      "colour": [
+       235,
+       140,
+       50
+      ]
+     },
+     {
+      "id": 3,
+      "name": "Bricklayer",
+      "colour": [
+       80,
+       165,
+       90
+      ]
+     },
+     {
+      "id": 4,
+      "name": "Joiner",
+      "colour": [
+       150,
+       100,
+       190
+      ]
+     },
+     {
+      "id": 5,
+      "name": "Roofer",
+      "colour": [
+       200,
+       170,
+       40
+      ]
+     },
+     {
+      "id": 6,
+      "name": "Plumber",
+      "colour": [
+       60,
+       170,
+       175
+      ]
+     },
+     {
+      "id": 7,
+      "name": "Electrician",
+      "colour": [
+       215,
+       110,
+       160
+      ]
+     },
+     {
+      "id": 8,
+      "name": "Plasterer",
+      "colour": [
+       140,
+       100,
+       80
+      ]
+     },
+     {
+      "id": 9,
+      "name": "Decorator",
+      "colour": [
+       110,
+       120,
+       135
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

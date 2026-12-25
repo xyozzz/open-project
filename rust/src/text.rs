@@ -180,7 +180,12 @@ pub fn explain(error: &Error, project: &Project) -> String {
         let task = project.tasks.iter().find(|t| t.id == *id);
         format!("\"{}\"", task.map_or("?", |t| t.name.as_str()))
     };
+    let calendar = |id: &engine::CalendarId| {
+        project.calendar(Some(*id)).map_or("?".into(), |c| format!("\"{}\"", c.name))
+    };
     match error {
+        Error::NoWorkingTime(c) => format!("The calendar {} would have no working time", calendar(c)),
+        Error::BadShifts(c) => format!("The hours in the calendar {} overlap", calendar(c)),
         Error::SelfLink(t) => format!("{} cannot come after itself", name(t)),
         Error::DuplicateLink(a, b) => {
             format!("{} is listed twice as coming before {}", name(a), name(b))

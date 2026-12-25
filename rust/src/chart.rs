@@ -135,6 +135,12 @@ fn link_line(from: Pos2, out: f32, to: Pos2, into: f32) -> Vec<Pos2> {
     let a = from.x + out * 6.0;
     let b = to.x + into * 10.0;
     let mut line = vec![from];
+    if out > 0.0 && into < 0.0 && b < a && to.x >= from.x - 0.5 {
+        // No room to go round, so drop onto the bar from above or below.
+        let x = to.x.max(from.x) + 3.0;
+        let edge = to.y - (to.y - from.y).signum() * HALF;
+        return vec![from, pos2(x, from.y), pos2(x, edge)];
+    }
     if out == into {
         let x = if out > 0.0 { a.max(b) } else { a.min(b) };
         line.extend([pos2(x, from.y), pos2(x, to.y)]);
@@ -332,6 +338,16 @@ impl App {
             }
             if item(ui, constraint != Constraint::Asap, "Let it start as soon as it can") {
                 self.try_edit(|p| p.tasks[place].constraint = Constraint::Asap);
+            }
+            let start = self.dates_of(row).map(|d| d.start);
+            let locked = matches!(constraint, Constraint::MustStart(_));
+            if item(ui, !locked && start.is_some(), "Lock it to this start date")
+                && let Some(start) = start
+            {
+                self.try_edit(|p| p.tasks[place].constraint = Constraint::MustStart(start));
+            }
+            if item(ui, constraint != Constraint::Alap, "Start it as late as it can") {
+                self.try_edit(|p| p.tasks[place].constraint = Constraint::Alap);
             }
             let linked = self.project.links.iter().any(|l| l.from == id || l.to == id);
             if item(ui, linked, "Remove its links") {
@@ -671,11 +687,12 @@ impl App {
             };
             let red = schedule.links[i].driving && critical(link.from) && critical(link.to);
             let colour = if red { CRITICAL } else { LINK };
-            let end = side(to, into);
-            let points = link_line(side(from, out), out, end, into);
+            let points = link_line(side(from, out), out, side(to, into), into);
+            let end = points[points.len() - 1];
+            let along = (end - points[points.len() - 2]).normalized();
             painter.add(Shape::line(points, Stroke::new(1.0, colour)));
-            let back = end.x + into * 6.0;
-            let arrow = vec![end, pos2(back, end.y - 3.5), pos2(back, end.y + 3.5)];
+            let (back, across) = (end - along * 6.0, along.rot90() * 3.5);
+            let arrow = vec![end, back + across, back - across];
             painter.add(Shape::convex_polygon(arrow, colour, Stroke::NONE));
         }
 
@@ -784,7 +801,9 @@ mod tests {
 
     #[test]
     fn link_lines_start_and_end_on_the_bars() {
-        for (from, to) in [(10.0, 100.0), (100.0, 10.0), (50.0, 50.0)] {
+        let drop = link_line(pos2(50.0, 11.0), 1.0, pos2(50.0, 35.0), -1.0);
+        assert_eq!(*drop.last().unwrap(), pos2(53.0, 35.0 - HALF), "next to each other");
+        for (from, to) in [(10.0, 100.0), (100.0, 10.0), (50.0, 49.0)] {
             for (out, into) in [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let (a, b) = (pos2(from, 11.0), pos2(to, 55.0));
                 let line = link_line(a, out, b, into);
