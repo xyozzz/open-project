@@ -74,6 +74,11 @@ fn clock(minute: u16) -> String {
     format!("{:02}:{:02}:00", minute / 60 % 24, minute % 60)
 }
 
+/// Costs in these files are in hundredths, but prices are not.
+fn pennies(amount: f64) -> f64 {
+    (amount * 100.0).round()
+}
+
 fn put_shifts(x: &mut Xml, shifts: &[Shift]) {
     x.put("DayWorking", !shifts.is_empty() as u8);
     if !shifts.is_empty() {
@@ -266,12 +271,12 @@ pub fn write(p: &Project, s: &Schedule) -> (String, Vec<String>) {
                 x.put("Estimated", 0);
                 x.put("Milestone", (t.duration == 0) as u8);
                 x.put("Summary", 0);
-                x.put("FixedCost", t.cost);
+                x.put("FixedCost", pennies(t.cost));
                 x.put("PercentComplete", t.progress.percent);
-                x.put("Cost", costs.get(&id).copied().unwrap_or(0.0));
+                x.put("Cost", pennies(costs.get(&id).copied().unwrap_or(0.0)));
                 x.put_if("ActualStart", t.progress.started.map(time));
                 x.put_if("ActualFinish", t.progress.finished.map(time));
-                x.put_if("ActualCost", t.spent);
+                x.put_if("ActualCost", t.spent.map(pennies));
                 use Constraint::*;
                 let (kind, date) = match t.constraint {
                     Asap => (0, None),
@@ -313,7 +318,7 @@ pub fn write(p: &Project, s: &Schedule) -> (String, Vec<String>) {
                             x.put("Finish", time(*finish));
                             x.put("Duration", length(calendar.work_between(*start, *finish)));
                             x.put("DurationFormat", 7);
-                            x.put_if("Cost", *cost);
+                            x.put_if("Cost", cost.map(pennies));
                         });
                     }
                 }
@@ -612,19 +617,19 @@ pub fn read(bytes: &[u8]) -> Result<(Project, Vec<String>), String> {
             t.constraint = Constraint::MustStart(d);
         }
         t.deadline = date(n, "Deadline");
-        t.cost = amount(n, "FixedCost").unwrap_or(0.0);
+        t.cost = amount(n, "FixedCost").unwrap_or(0.0) / 100.0;
         let percent = amount(n, "PercentComplete").unwrap_or(0.0).clamp(0.0, 100.0) as u8;
         t.progress.started = date(n, "ActualStart").or(date(n, "Start").filter(|_| percent > 0));
         t.progress.finished = date(n, "ActualFinish").or(date(n, "Finish").filter(|_| percent == 100));
         t.progress.percent = if t.progress.finished.is_some() { 100 } else { percent };
-        t.spent = amount(n, "ActualCost").filter(|c| *c != 0.0);
+        t.spent = amount(n, "ActualCost").filter(|c| *c != 0.0).map(|c| c / 100.0);
         for b in n.children().filter(|c| c.tag_name().name() == "Baseline") {
             if let (Some(from), Some(to)) = (date(b, "Start"), date(b, "Finish")) {
                 let number = number(b, "Number").unwrap_or(0);
                 let name = if number == 0 { "Baseline".into() } else { format!("Baseline {number}") };
                 let all = baselines.entry(number).or_insert(Baseline { name, tasks: vec![], costs: vec![] });
                 all.tasks.push((t.id, from, to));
-                all.costs.extend(amount(b, "Cost").map(|c| (t.id, c)));
+                all.costs.extend(amount(b, "Cost").map(|c| (t.id, c / 100.0)));
             }
         }
         seen_dates.extend(date(n, "Finish").map(|d| (t.id, d)));
@@ -794,6 +799,7 @@ mod tests {
         assert_eq!(p.resources.iter().map(|r| (r.kind, r.available)).collect::<Vec<_>>(), q.resources.iter().map(|r| (r.kind, r.available)).collect::<Vec<_>>());
         assert_eq!(q.baselines[0].tasks.len(), p.tasks.len());
         assert_eq!(q.baselines[0].costs[3].1, 10.5);
+        assert!(text.contains("<FixedCost>9995</FixedCost>") && text.contains("<ActualCost>120000</ActualCost>"));
         // Once more gives exactly the same file.
         assert_eq!(write(&q, &r).0, text);
 
