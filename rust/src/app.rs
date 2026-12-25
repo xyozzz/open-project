@@ -1475,6 +1475,15 @@ pub mod tests {
         h.state_mut().review = None;
         let page = crate::phone::page(&h.state().project, h.state().result.as_ref().unwrap()).unwrap();
         std::fs::write(to.join("phone.html"), page).unwrap();
+        let app = h.state_mut();
+        app.show_project(example(), None);
+        app.tab = "BIM";
+        crate::building::tests::wait_for_model(&mut h);
+        click(&mut h, "Show on a day");
+        h.state_mut().building.show_day(9);
+        h.remove_cursor();
+        h.run_steps(3);
+        h.render().unwrap().save(to.join("BimSmall.png")).unwrap();
         for (name, project) in [("house", files::big_example().unwrap()), ("small", example())] {
             let app = h.state_mut();
             app.show_project(project, None);

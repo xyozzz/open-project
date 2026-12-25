@@ -387,10 +387,16 @@ pub mod tests {
     }
 
     #[test]
-    fn the_example_house_gets_built() {
+    fn both_example_houses_get_built() {
+        for example in ["Open example", "Open bigger example"] {
+            gets_built(example);
+        }
+    }
+
+    fn gets_built(example: &str) {
         let dir = TempDir::new("building");
         let mut h = start(&dir);
-        menu(&mut h, "Open bigger example");
+        menu(&mut h, example);
         click(&mut h, "BIM");
         wait_for_model(&mut h);
         let app = h.state();
@@ -430,6 +436,7 @@ pub mod tests {
         let dir = TempDir::new("building-join");
         let mut h = start(&dir);
         menu(&mut h, "Open example");
+        h.state_mut().try_edit(|p| p.tasks.iter_mut().for_each(|t| t.parts.clear()));
         std::fs::write(dir.0.join("h.ifc"), include_bytes!("../fixtures/house.ifc")).unwrap();
         h.state_mut().use_model(&dir.0.join("h.ifc"));
         click(&mut h, "BIM");

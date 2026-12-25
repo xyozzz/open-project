@@ -90,6 +90,18 @@ fn example() -> Project {
         };
     }
     project.tasks[3].cost = 2400.0; // tiles at a fixed price
+
+    // The same house as in the bigger example, whose tasks say what each part belongs to.
+    project.model = Some(building::EXAMPLE.into());
+    for task in files::big_example().expect("tested").tasks {
+        let place = match task.name.as_str() {
+            "Pour foundations" | "Drains" | "Ground floor slab" => 1,
+            "Roof timbers" | "Roof tiles" => 3,
+            "Garden and fences" | "Driveway" => 4,
+            _ => 2,
+        };
+        project.tasks[place].parts.extend(task.parts);
+    }
     project
 }
 
