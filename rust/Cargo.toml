@@ -5,3 +5,11 @@ edition = "2024"
 
 [dependencies]
 eframe = "0.38.1"
+
+[workspace]
+members = ["engine"]
+default-members = [".", "engine"]
+
+# The engine is far too slow unoptimised, even while developing.
+[profile.dev.package.engine]
+opt-level = 2

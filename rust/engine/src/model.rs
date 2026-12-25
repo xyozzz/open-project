@@ -1,0 +1,174 @@
+use std::fmt;
+
+use chrono::NaiveDateTime;
+
+use crate::Calendar;
+
+/// Local wall-clock time on site, to the minute. Clock changes are ignored.
+pub type Time = NaiveDateTime;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CalendarId(pub u64);
+
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub start: Time,
+    /// Date the job is required to finish. Float is measured to this if it is set,
+    /// otherwise to the calculated finish.
+    pub required_finish: Option<Time>,
+    pub default_calendar: CalendarId,
+    pub calendars: Vec<(CalendarId, Calendar)>,
+    pub groups: Vec<Group>,
+    pub tasks: Vec<Task>,
+    pub links: Vec<Link>,
+}
+
+/// A folder of tasks. Its dates come from what is inside it.
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+    pub parent: Option<GroupId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Task {
+    pub id: TaskId,
+    pub name: String,
+    pub group: Option<GroupId>,
+    /// Working minutes. Zero makes it a milestone.
+    pub duration: u32,
+    /// `None` uses the project's default calendar.
+    pub calendar: Option<CalendarId>,
+    pub constraint: Constraint,
+    /// Only gives a warning when missed; never moves the task.
+    pub deadline: Option<Time>,
+}
+
+impl Task {
+    pub fn new(id: TaskId, name: impl Into<String>, duration: u32) -> Self {
+        Task {
+            id,
+            name: name.into(),
+            group: None,
+            duration,
+            calendar: None,
+            constraint: Constraint::Asap,
+            deadline: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Constraint {
+    #[default]
+    Asap,
+    /// As late as possible without delaying any other task.
+    Alap,
+    StartNoEarlier(Time),
+    FinishNoEarlier(Time),
+    StartNoLater(Time),
+    FinishNoLater(Time),
+    /// Locked: links cannot move the task, a clash is reported instead.
+    MustStart(Time),
+    MustFinish(Time),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    FinishToStart,
+    StartToStart,
+    FinishToFinish,
+    StartToFinish,
+}
+
+/// Which clock a link's lag is counted on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LagOn {
+    Predecessor,
+    #[default]
+    Successor,
+    Calendar(CalendarId),
+    /// Every hour counts, including nights and weekends.
+    Elapsed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Link {
+    pub from: TaskId,
+    pub to: TaskId,
+    pub kind: LinkKind,
+    /// Minutes to wait; negative overlaps the tasks.
+    pub lag: i32,
+    pub lag_on: LagOn,
+}
+
+impl Link {
+    pub fn new(from: TaskId, to: TaskId, kind: LinkKind) -> Self {
+        Link { from, to, kind, lag: 0, lag_on: LagOn::default() }
+    }
+}
+
+/// The project cannot be calculated until this is fixed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    DuplicateTask(TaskId),
+    DuplicateGroup(GroupId),
+    DuplicateCalendar(CalendarId),
+    UnknownTask(TaskId),
+    UnknownGroup(GroupId),
+    UnknownCalendar(CalendarId),
+    /// Shifts are out of order, overlapping, or past midnight.
+    BadShifts(CalendarId),
+    NoWorkingTime(CalendarId),
+    SelfLink(TaskId),
+    DuplicateLink(TaskId, TaskId),
+    /// The tasks in the loop, in link order; the last links back to the first.
+    Loop(Vec<TaskId>),
+    GroupLoop(GroupId),
+    /// A date fell outside the 20 years before to 80 years after the project start.
+    DateOutOfRange,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Error::DuplicateTask(t) => write!(f, "Two tasks share the ID {}", t.0),
+            Error::DuplicateGroup(g) => write!(f, "Two groups share the ID {}", g.0),
+            Error::DuplicateCalendar(c) => write!(f, "Two calendars share the ID {}", c.0),
+            Error::UnknownTask(t) => write!(f, "A link points to task {}, which does not exist", t.0),
+            Error::UnknownGroup(g) => write!(f, "Group {} does not exist", g.0),
+            Error::UnknownCalendar(c) => write!(f, "Calendar {} does not exist", c.0),
+            Error::BadShifts(c) => write!(f, "Calendar {} has shifts that overlap or run past midnight", c.0),
+            Error::NoWorkingTime(c) => write!(f, "Calendar {} has no working time", c.0),
+            Error::SelfLink(t) => write!(f, "Task {} is linked to itself", t.0),
+            Error::DuplicateLink(a, b) => write!(f, "Tasks {} and {} already have that link", a.0, b.0),
+            Error::Loop(path) => {
+                write!(f, "The links go round in a loop: ")?;
+                for t in path {
+                    write!(f, "{} → ", t.0)?;
+                }
+                write!(f, "{}", path[0].0)
+            }
+            Error::GroupLoop(g) => write!(f, "Group {} is inside itself", g.0),
+            Error::DateOutOfRange => write!(f, "A date is too far from the project start"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The dates were calculated, but something the user asked for is not met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// The links or project start clash with the task's constraint.
+    ConstraintBroken(TaskId),
+    /// The task is locked to a time when nobody works, so it uses the nearest working time.
+    LockedOutsideWork(TaskId),
+    DeadlineMissed(TaskId),
+    RequiredFinishMissed,
+}
