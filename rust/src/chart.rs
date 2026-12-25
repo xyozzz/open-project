@@ -640,7 +640,7 @@ impl App {
             for day in Unit::Day.cover(from, to).filter(|d| calendar.shifts_on(*d).is_empty()) {
                 let x = canvas.day_x(day);
                 let rect = Rect::from_x_y_ranges(x..=x + canvas.scale, body.y_range());
-                painter.rect_filled(rect, 0.0, visuals.faint_bg_color.gamma_multiply(2.5));
+                painter.rect_filled(rect, 0.0, visuals.text_color().gamma_multiply(0.07));
             }
         }
 

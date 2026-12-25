@@ -777,7 +777,7 @@ impl App {
                 .show(ui, |ui| self.list(ui))
                 .inner;
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
+                .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
                 .show(ui, |ui| {
                     if self.tab == "BIM" { self.building_view(ui) } else { self.chart(ui, rows, scrolled) }
                 });
@@ -1098,6 +1098,32 @@ pub mod tests {
         menu(&mut h, "Open…");
         wait_for_picker(&mut h);
         assert_eq!(h.state().project, saved);
+    }
+
+    /// Anything not painted shows the bare window, which is black in the real app.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn pictures_have_no_gaps() {
+        let dir = TempDir::new("gaps");
+        let mut h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
+            |ui, app: &mut App| {
+                ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, egui::Color32::from_rgb(255, 0, 255));
+                app.show(ui);
+            },
+            App::new(dir.0.clone()),
+        );
+        for tab in ["Home", "View", "Project", "Allocation", "BIM", "Format"] {
+            h.state_mut().tab = tab;
+            h.run_steps(4);
+            let picture = h.render().unwrap();
+            // The test window has a border of 8 that the app is not in.
+            let inside = |x: u32, y: u32| (8..892).contains(&x) && (8..592).contains(&y);
+            let gaps = picture
+                .enumerate_pixels()
+                .filter(|(x, y, p)| inside(*x, *y) && p.0[..3] == [255, 0, 255])
+                .count();
+            assert_eq!(gaps, 0, "{tab}");
+        }
     }
 
     #[test]
