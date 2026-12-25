@@ -71,7 +71,8 @@ const READY_MADE: [(&str, &[Col]); 2] = [
 
 /// The view of a project just opened. Columns that few people need start hidden.
 pub fn plain_view() -> ViewSettings {
-    let hidden = [Col::Calendar, Col::Deadline, Col::Done, Col::Started, Col::Finished, Col::Slip];
+    let hidden =
+        [Col::Calendar, Col::Deadline, Col::Done, Col::Started, Col::Finished, Col::Slip, Col::Who];
     let hidden = hidden.map(Col::key).into();
     ViewSettings { hidden, ..Default::default() }
 }

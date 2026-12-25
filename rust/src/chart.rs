@@ -7,7 +7,7 @@ use engine::{Constraint, Link, LinkKind, Split, TaskId, Time};
 use crate::app::App;
 use crate::list::{Col, HEADER, ROW};
 
-const NORMAL: Color32 = Color32::from_rgb(70, 130, 200);
+pub const NORMAL: Color32 = Color32::from_rgb(70, 130, 200);
 const CRITICAL: Color32 = Color32::from_rgb(210, 70, 60);
 const LINK: Color32 = Color32::from_gray(120);
 /// Half the height of a bar.
@@ -25,7 +25,7 @@ pub struct View {
     /// Rows scrolled by, asked for by the chart and done by the list.
     pub scroll_to: Option<f32>,
     /// Where things were drawn on the last frame.
-    canvas: Option<Canvas>,
+    pub canvas: Option<Canvas>,
     pub drag: Option<Drag>,
     /// The row and date of the last right click.
     menu: Option<(usize, NaiveDate)>,
@@ -50,13 +50,13 @@ impl Default for View {
 
 /// Turns dates and rows into places on the screen, and back.
 #[derive(Clone, Copy, Debug)]
-struct Canvas {
+pub struct Canvas {
     /// The part with bars, below the dates.
-    body: Rect,
+    pub body: Rect,
     /// Where the top of row 0 is, which may be scrolled out of sight.
     top: f32,
     left: f64,
-    scale: f32,
+    pub scale: f32,
 }
 
 fn days(time: Time) -> f64 {
@@ -67,10 +67,10 @@ impl Canvas {
     fn x(&self, time: Time) -> f32 {
         self.body.left() + ((days(time) - self.left) * self.scale as f64) as f32
     }
-    fn day_x(&self, date: NaiveDate) -> f32 {
+    pub fn day_x(&self, date: NaiveDate) -> f32 {
         self.x(date.and_time(NaiveTime::MIN))
     }
-    fn time(&self, x: f32) -> Time {
+    pub fn time(&self, x: f32) -> Time {
         let days = self.left + (x - self.body.left()) as f64 / self.scale as f64;
         chrono::DateTime::from_timestamp((days * 86400.0) as i64, 0).unwrap_or_default().naive_utc()
     }

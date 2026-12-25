@@ -6,6 +6,7 @@ mod calendars;
 mod chart;
 mod files;
 mod list;
+mod people;
 mod progress;
 mod text;
 mod views;
@@ -25,10 +26,11 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         tasks: vec![],
         links: vec![],
         outline: vec![],
-            tags: vec![],
-            views: vec![],
-            progress_date: None,
-            baselines: vec![],
+        tags: vec![],
+        views: vec![],
+        progress_date: None,
+        baselines: vec![],
+        resources: vec![],
     }
 }
 
@@ -55,6 +57,24 @@ fn example() -> Project {
     project.links = [(1, 2), (2, 3), (3, 4), (1, 5), (4, 6), (5, 6)]
         .map(|(a, b)| Link::new(TaskId(a), TaskId(b), LinkKind::FinishToStart))
         .into();
+    let who = [
+        "Builder x2, Digger",
+        "Builder x2, Digger, Concrete x12",
+        "Joiner x2",
+        "Joiner x2",
+        "Builder",
+    ];
+    for (place, text) in who.into_iter().enumerate() {
+        let wanted = people::read_resources(&project, text).expect("written properly");
+        people::set_resources(&mut project, place, wanted);
+    }
+    for r in &mut project.resources {
+        r.kind = match r.name.as_str() {
+            "Digger" => engine::ResourceKind::Machine,
+            "Concrete" => engine::ResourceKind::Material,
+            _ => r.kind,
+        };
+    }
     project
 }
 

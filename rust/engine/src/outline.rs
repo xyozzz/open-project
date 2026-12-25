@@ -227,6 +227,7 @@ mod tests {
             views: vec![],
             progress_date: None,
             baselines: vec![],
+            resources: vec![],
         };
         let (mut lines, mut depth) = (vec![], 0);
         for c in text.chars().filter(|c| *c != ' ') {

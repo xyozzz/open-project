@@ -38,6 +38,7 @@ fn project(durations: &[u32], links: &[Link]) -> Project {
             views: vec![],
             progress_date: None,
             baselines: vec![],
+            resources: vec![],
     }
 }
 fn small_house() -> Project {
@@ -450,6 +451,74 @@ fn progress_moves_what_is_left() {
     let s = schedule(&p).unwrap();
     assert_eq!((get(&s, 1).start, get(&s, 1).finish), (at(6, 8), at(12, 17)));
     assert!(s.warnings.is_empty() && get(&s, 1).pieces.is_empty());
+}
+
+fn people(available: f64) -> Resource {
+    let (id, name) = (ResourceId(1), "Joiner".into());
+    Resource { id, name, kind: ResourceKind::Person, available }
+}
+fn uses(p: &mut Project, task: usize, resource: u64, amount: f64) {
+    p.tasks[task].resources.push(Assignment { resource: ResourceId(resource), amount });
+}
+
+#[test]
+fn resource_needs_by_day() {
+    use engine::resources::{overloads, usage};
+    let mut p = project(&[2 * D, D / 2, D / 2, 0], &[fs(2, 3)]);
+    p.resources = vec![
+        people(2.0),
+        Resource { id: ResourceId(2), kind: ResourceKind::Material, available: 0.0, ..people(0.0) },
+    ];
+    uses(&mut p, 0, 1, 2.0);
+    uses(&mut p, 0, 2, 30.0);
+    uses(&mut p, 1, 1, 1.0); // morning
+    uses(&mut p, 2, 1, 1.0); // afternoon, so together one full day
+    uses(&mut p, 3, 2, 5.0);
+    let u = usage(&p, &schedule(&p).unwrap());
+    let days = |id: u64| u[&ResourceId(id)].iter().map(|(d, n)| (*d, *n)).collect::<Vec<_>>();
+    assert_eq!(days(1), [(date(5), 3.0), (date(6), 2.0)]);
+    assert_eq!(days(2), [(date(5), 20.0), (date(6), 15.0)]);
+    assert_eq!(overloads(&p, &u), [(ResourceId(1), date(5))]);
+}
+
+#[test]
+fn levelling_removes_overloads_and_keeps_links() {
+    use engine::resources::{level, overloads, usage};
+    // Three jobs for one joiner at once. The one with a follower should go first.
+    let mut p = project(&[2 * D, 3 * D, D, 5 * D], &[fs(1, 4)]);
+    p.resources = vec![people(1.0)];
+    for task in 0..3 {
+        uses(&mut p, task, 1, 1.0);
+    }
+    let l = level(&p).unwrap();
+    let s = schedule(&l.project).unwrap();
+    assert_eq!((l.left, l.moved.len()), (0, 2));
+    assert_eq!((get(&s, 1).start, s.finish), (at(5, 8), at(13, 17)));
+
+    // Two needed but only one exists: nothing can fix that, and it does not go on forever.
+    uses(&mut p, 3, 1, 2.0);
+    assert!(level(&p).unwrap().left > 0);
+
+    for seed in 0..40 {
+        let r = &mut Random(seed + 500);
+        let mut p = random_project(r, 12, 8);
+        p.resources = vec![people(2.0)];
+        for t in 0..12 {
+            uses(&mut p, t, 1, 1.0 + r.below(2) as f64);
+        }
+        for t in &mut p.tasks {
+            t.calendar = None;
+            t.splits.clear();
+        }
+        let before = schedule(&p).unwrap();
+        let l = level(&p).unwrap();
+        let after = schedule(&l.project).unwrap();
+        assert!(overloads(&l.project, &usage(&l.project, &after)).is_empty(), "seed {seed}");
+        for t in &l.project.tasks {
+            assert!(after.tasks[&t.id].start >= before.tasks[&t.id].start, "only ever later");
+        }
+        assert!(after.warnings.is_empty());
+    }
 }
 
 #[test]

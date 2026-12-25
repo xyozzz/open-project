@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, ViewportCommand};
-use engine::{CalendarId, GroupId, Project, Schedule, TaskId, ViewSettings};
+use engine::{CalendarId, GroupId, Project, ResourceId, Schedule, TaskId, ViewSettings};
 
 use crate::files::{self, EXTENSION, Lost, Recovery};
 use crate::chart::View;
 use crate::list::{Cell, Col, Edit, Row};
+use crate::people::{Levelling, Needs};
 use crate::text::{DATE, explain, show_links};
 use crate::views::{FilterDates, is_filtering, plain_view};
 use crate::{example, new_project};
@@ -59,7 +60,7 @@ struct Picking {
 }
 
 pub struct App {
-    tab: &'static str,
+    pub tab: &'static str,
     pub project: Project,
     /// The dates. Worked out again by every edit.
     pub result: Result<Schedule, engine::Error>,
@@ -82,6 +83,10 @@ pub struct App {
     /// The dates in the baseline being compared with, and its name.
     pub baseline: HashMap<TaskId, (engine::Time, engine::Time)>,
     pub baseline_shown: Option<String>,
+    pub needs: Option<Needs>,
+    /// The resource whose graph is on show.
+    pub resource: Option<ResourceId>,
+    pub levelling: Option<Levelling>,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
     /// The box being typed in, so that a word is undone in one go.
@@ -150,6 +155,9 @@ impl App {
             baseline_name: String::new(),
             baseline: HashMap::new(),
             baseline_shown: None,
+            needs: None,
+            resource: None,
+            levelling: None,
             undo: vec![],
             redo: vec![],
             typing_in: None,
@@ -204,6 +212,7 @@ impl App {
     fn refresh(&mut self) {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
+        self.needs = None;
         self.check_view();
         self.refresh_baseline();
         self.refresh_rows();
@@ -444,6 +453,7 @@ impl App {
     fn busy(&self) -> bool {
         self.asking.is_some()
             || self.picking.is_some()
+            || self.levelling.is_some()
             || self.error.is_some()
             || !self.lost.is_empty()
     }
@@ -451,6 +461,7 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.finish_picking(&ctx);
+        self.finish_levelling(Duration::ZERO);
         self.back_up(&ctx);
         let closing = ctx.input(|i| i.viewport().close_requested()) && !self.quitting;
         if closing {
@@ -493,6 +504,7 @@ impl App {
                             ui.separator();
                             self.chart_buttons(ui);
                         }
+                        "Allocation" => self.allocation_buttons(ui),
                         "Format" => self.format_buttons(ui),
                         _ => drop(ui.weak("Coming later")),
                     }
@@ -534,6 +546,20 @@ impl App {
             self.finish_edit();
             egui::CentralPanel::default().show(ui, |ui| self.details(ui));
         } else {
+            let graph = (self.tab == "Allocation").then(|| {
+                let panel = egui::Panel::bottom("resources").resizable(true).default_size(190.0);
+                let most = (ui.available_height() - 150.0).max(80.0);
+                let panel = panel.size_range(80.0..=most).show(ui, |ui| {
+                    let whole = ui.max_rect();
+                    let right = self.view.canvas.map_or(whole.center().x, |c| c.body.left());
+                    let left = whole.with_max_x(right - 6.0);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| self.resource_table(ui));
+                    });
+                    whole
+                });
+                panel.inner
+            });
             // Forget a date that was typed but not used.
             self.start_text = self.project.start.format(DATE).to_string();
             let most = (ui.available_width() - 150.0).max(200.0);
@@ -546,6 +572,9 @@ impl App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| self.chart(ui, rows, scrolled));
+            if let Some(area) = graph {
+                self.resource_graph(ui, area);
+            }
         }
         if ui.is_enabled() {
             self.tags_window(&ctx);
@@ -621,6 +650,7 @@ impl App {
     }
 
     fn questions(&mut self, ctx: &egui::Context) {
+        self.levelling_window(ctx);
         if let Some(error) = &self.error {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
@@ -1008,6 +1038,13 @@ pub mod tests {
         h.remove_cursor();
         h.run_steps(5);
         h.render().unwrap().save(to.join("Progress.png")).unwrap();
+        h.state_mut().unsaved = false;
+        h.set_size(egui::vec2(1300.0, 600.0));
+        menu(&mut h, "Open example");
+        click(&mut h, "Allocation");
+        h.remove_cursor();
+        h.run_steps(5);
+        h.render().unwrap().save(to.join("Allocation.png")).unwrap();
     }
 
     /// Prints the times; the limits are loose, as other work slows the computer down.

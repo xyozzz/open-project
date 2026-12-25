@@ -4,6 +4,7 @@
 mod calendar;
 mod model;
 pub mod outline;
+pub mod resources;
 mod schedule;
 
 pub use calendar::{Calendar, Exception, Shift};

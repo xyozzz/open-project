@@ -16,6 +16,8 @@ pub struct GroupId(pub u64);
 pub struct CalendarId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TagId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ResourceId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -41,6 +43,32 @@ pub struct Project {
     pub progress_date: Option<Time>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baselines: Vec<Baseline>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<Resource>,
+}
+
+/// A trade, a person, a machine or a material.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Resource {
+    pub id: ResourceId,
+    pub name: String,
+    pub kind: ResourceKind,
+    /// How many there are. Not used for materials.
+    pub available: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResourceKind {
+    Person,
+    Machine,
+    Material,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub resource: ResourceId,
+    /// How many work on the task, or how much material it uses in total.
+    pub amount: f64,
 }
 
 /// The dates as they were at one time, to compare with later.
@@ -124,6 +152,9 @@ pub struct Task {
     pub tags: Vec<(TagId, u64)>,
     #[serde(default, skip_serializing_if = "Progress::is_none")]
     pub progress: Progress,
+    /// Each resource at most once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<Assignment>,
 }
 
 /// What has really happened. Once a task has started, links no longer move it.
@@ -162,6 +193,7 @@ impl Task {
             splits: vec![],
             tags: vec![],
             progress: Progress::default(),
+            resources: vec![],
         }
     }
 

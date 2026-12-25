@@ -7,6 +7,7 @@ use engine::outline::{end_of, move_down, move_in, move_out, move_up};
 use engine::{Constraint, Driver, Group, GroupId, Item, Line, Project, TagId, Task, TaskId, Warning};
 
 use crate::app::App;
+use crate::people::show_resources;
 use crate::progress::percent_of;
 use crate::views::{is_filtering, set_tag, tag_value};
 use crate::text::{
@@ -31,11 +32,12 @@ pub enum Col {
     Started,
     Finished,
     Slip,
+    Who,
     Tag(TagId),
 }
 
 impl Col {
-    pub const ALWAYS: [Col; 12] = [
+    pub const ALWAYS: [Col; 13] = [
         Col::Name,
         Col::Duration,
         Col::Start,
@@ -48,6 +50,7 @@ impl Col {
         Col::Started,
         Col::Finished,
         Col::Slip,
+        Col::Who,
     ];
 
     /// How saved views remember a column. Never change these.
@@ -65,6 +68,7 @@ impl Col {
             Col::Started => "started",
             Col::Finished => "finished",
             Col::Slip => "slip",
+            Col::Who => "who",
             Col::Tag(id) => return format!("tag {}", id.0),
         }
         .into()
@@ -87,6 +91,7 @@ impl Col {
             Col::Started => "Started",
             Col::Finished => "Finished",
             Col::Slip => "Late by",
+            Col::Who => "Who and what",
         }
         .into()
     }
@@ -104,6 +109,7 @@ impl Col {
             Col::Started => "The day it really started",
             Col::Finished => "The day it was really finished",
             Col::Slip => "How much later it finishes than in the baseline chosen in the Format tab",
+            Col::Who => "Who and what it needs, like Joiner x2, Digger, Concrete 30.\nFor people and machines the number is how many work on it, for materials how much it uses",
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
@@ -114,6 +120,7 @@ impl Col {
             Col::Start | Col::Finish | Col::Deadline | Col::Started | Col::Finished => 90.0,
             Col::Done => 60.0,
             Col::Slip => 80.0,
+            Col::Who => 190.0,
             Col::After | Col::Calendar | Col::Tag(_) => 100.0,
             Col::Spare => 80.0,
         }
@@ -191,6 +198,9 @@ impl App {
         Col::ALWAYS.into_iter().chain(self.project.tags.iter().map(|t| Col::Tag(t.id))).collect()
     }
     fn columns(&self) -> Vec<Col> {
+        if self.tab == "Allocation" {
+            return vec![Col::Name, Col::Who, Col::Duration, Col::Start, Col::Finish];
+        }
         let mut columns = self.all_columns();
         columns.retain(|c| *c == Col::Name || !self.settings.hidden.contains(&c.key()));
         columns
@@ -328,6 +338,7 @@ impl App {
             Col::Deadline => {
                 task.deadline.map(|d| d.format(DATE).to_string()).unwrap_or_default()
             }
+            Col::Who => show_resources(&self.project, task),
             Col::Tag(tag) => {
                 tag_value(&self.project, task, tag).map(|v| v.name.clone()).unwrap_or_default()
             }
@@ -416,6 +427,7 @@ impl App {
                 self.edit(|p| p.tasks[place].deadline = end)
             }
             Col::Tag(tag) => self.edit(|p| set_tag(p, place, tag, text)),
+            Col::Who => self.type_resources(place, text),
             Col::Done => {
                 let percent = text.trim_end_matches('%').trim();
                 let percent = if percent.is_empty() { Some(0) } else { percent.parse().ok() };
@@ -821,6 +833,10 @@ impl App {
         let ctx = ui.ctx().clone();
         self.cell.row = self.cell.row.min(self.rows.len());
         self.anchor = self.anchor.min(self.rows.len());
+        if !self.columns().contains(&self.cell.col) {
+            self.finish_edit(); // the column is not on show any more
+            self.cell.col = Col::Name;
+        }
         if let Err(e) = &self.result {
             ui.colored_label(Color32::RED, explain(e, &self.project));
         }
