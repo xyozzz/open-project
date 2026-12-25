@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod chart;
 mod files;
 mod list;
 mod text;
@@ -52,7 +53,7 @@ fn example() -> Project {
 fn main() -> eframe::Result {
     const ID: &str = "open-project";
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_app_id(ID).with_inner_size([1100.0, 700.0]),
+        viewport: egui::ViewportBuilder::default().with_app_id(ID).with_inner_size([1300.0, 750.0]),
         ..Default::default()
     };
     eframe::run_native(

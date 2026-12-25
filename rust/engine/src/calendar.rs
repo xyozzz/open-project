@@ -55,6 +55,14 @@ impl Calendar {
             day_minutes: 1440,
         }
     }
+
+    /// The work on one date, after any exception.
+    pub fn shifts_on(&self, date: NaiveDate) -> &[Shift] {
+        match self.exceptions.iter().rev().find(|e| (e.from..=e.to).contains(&date)) {
+            Some(e) => &e.shifts,
+            None => &self.week[date.weekday().num_days_from_monday() as usize],
+        }
+    }
 }
 
 pub(crate) fn to_minutes(t: Time) -> i64 {

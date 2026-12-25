@@ -10,7 +10,9 @@ use crate::text::{
     DATE, Units, explain, read_date, read_duration, read_links, show_duration,
 };
 
-const ROW: f32 = 22.0;
+pub const ROW: f32 = 24.0;
+/// The column titles, as tall as the chart's two rows of dates.
+pub const HEADER: f32 = 36.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Col {
@@ -406,7 +408,12 @@ impl App {
         }
     }
 
-    pub fn list(&mut self, ui: &mut egui::Ui) {
+    pub fn focus_list(&self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| m.request_focus(grid_id()));
+    }
+
+    /// Returns where the rows are on the screen and how far they are scrolled down.
+    pub fn list(&mut self, ui: &mut egui::Ui) -> (egui::Rect, f32) {
         let ctx = ui.ctx().clone();
         self.cell.row = self.cell.row.min(self.project.tasks.len());
         if let Err(e) = &self.result {
@@ -431,26 +438,35 @@ impl App {
             self.list_keys(&ctx);
         }
 
+        let area = egui::ScrollArea::horizontal().auto_shrink(false);
+        area.show(ui, |ui| self.table(ui, &grid)).inner
+    }
+
+    fn table(&mut self, ui: &mut egui::Ui, grid: &egui::Response) -> (egui::Rect, f32) {
         let mut table = TableBuilder::new(ui)
             .striped(true)
+            .cell_margin(egui::Margin::symmetric(4, 0))
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .resizable(true)
-            .auto_shrink(false)
+            .auto_shrink([true, false])
             .animate_scrolling(false)
             .column(Column::exact(44.0))
-            .column(Column::initial(260.0).at_least(80.0).clip(true))
+            .column(Column::initial(170.0).at_least(80.0).clip(true))
+            .column(Column::initial(70.0).at_least(50.0).clip(true))
+            .column(Column::initial(90.0).at_least(50.0).clip(true))
             .column(Column::initial(90.0).at_least(50.0).clip(true))
             .column(Column::initial(100.0).at_least(50.0).clip(true))
-            .column(Column::initial(100.0).at_least(50.0).clip(true))
-            .column(Column::initial(140.0).at_least(50.0).clip(true))
-            .column(Column::remainder().at_least(80.0).clip(true));
+            .column(Column::initial(80.0).at_least(50.0).clip(true));
         if std::mem::take(&mut self.scroll) {
             table = table.scroll_to_row(self.cell.row, None);
+        } else if let Some(offset) = self.view.scroll_to.take() {
+            table = table.vertical_scroll_offset(offset);
         }
         let was_shown = self.editing.as_ref().is_some_and(|e| e.shown);
         let mut still_shown = false;
         let mut clicked = None;
-        table
-            .header(ROW, |mut header| {
+        let output = table
+            .header(HEADER, |mut header| {
                 header.col(|_| {});
                 for col in Col::ALL {
                     header.col(|ui| {
@@ -503,6 +519,7 @@ impl App {
                 self.begin_edit(None);
             }
         }
+        (output.inner_rect, output.state.unclamped_offset().y)
     }
 
     fn draw_cell(&self, ui: &mut egui::Ui, cell: Cell, response: egui::Response) {

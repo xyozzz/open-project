@@ -101,14 +101,19 @@ fn lag_units(project: &Project, link: &Link) -> Units {
     }
 }
 
-/// The "After" text of every task, in list order: "2, 3SS+1d". Numbers are list rows.
-pub fn show_links(project: &Project) -> Vec<String> {
+/// The rows each link joins, in the same order as the links.
+pub fn link_rows(project: &Project) -> Vec<Option<(usize, usize)>> {
     let rows: HashMap<TaskId, usize> =
         project.tasks.iter().enumerate().map(|(row, t)| (t.id, row)).collect();
+    project.links.iter().map(|l| Some((*rows.get(&l.from)?, *rows.get(&l.to)?))).collect()
+}
+
+/// The "After" text of every task, in list order: "2, 3SS+1d". Numbers are list rows.
+pub fn show_links(project: &Project) -> Vec<String> {
     let mut texts = vec![String::new(); project.tasks.len()];
-    for link in &project.links {
-        let (Some(from), Some(to)) = (rows.get(&link.from), rows.get(&link.to)) else { continue };
-        let text = &mut texts[*to];
+    for (link, rows) in project.links.iter().zip(link_rows(project)) {
+        let Some((from, to)) = rows else { continue };
+        let text = &mut texts[to];
         if !text.is_empty() {
             text.push_str(", ");
         }

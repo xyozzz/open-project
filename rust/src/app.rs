@@ -8,8 +8,9 @@ use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, ViewportComm
 use engine::{Project, Schedule};
 
 use crate::files::{self, EXTENSION, Lost, Recovery};
+use crate::chart::View;
 use crate::list::{Cell, Col, Edit};
-use crate::text::{DATE, explain, read_date, show_links};
+use crate::text::{DATE, explain, link_rows, read_date, show_links};
 use crate::{example, new_project};
 
 const TABS: [&str; 6] = ["Home", "View", "Project", "Allocation", "BIM", "Format"];
@@ -60,6 +61,9 @@ pub struct App {
     pub result: Result<Schedule, engine::Error>,
     /// The "Comes after" text of each task.
     pub after: Vec<String>,
+    /// The rows each link joins.
+    pub link_rows: Vec<Option<(usize, usize)>>,
+    pub view: View,
     pub undo: Vec<Project>,
     pub redo: Vec<Project>,
     /// The box being typed in, so that a word is undone in one go.
@@ -108,6 +112,8 @@ impl App {
             project: new_project(),
             result: Err(engine::Error::DateOutOfRange), // replaced just below
             after: vec![],
+            link_rows: vec![],
+            view: View::default(),
             undo: vec![],
             redo: vec![],
             typing_in: None,
@@ -145,6 +151,7 @@ impl App {
         self.cell = Cell { row: 0, col: Col::Name };
         self.scroll = true;
         self.notice = None;
+        self.view.fit = true;
         self.later.clear();
         self.path = path;
         self.mark_saved();
@@ -154,6 +161,7 @@ impl App {
     fn refresh(&mut self) {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
+        self.link_rows = link_rows(&self.project);
         self.editing = None;
         self.typing_in = None;
     }
@@ -184,6 +192,7 @@ impl App {
         if self.undo.len() == UNDO {
             self.undo.remove(0);
         }
+        self.view.fit |= project.start != self.project.start;
         self.undo.push(std::mem::replace(&mut self.project, project));
         self.redo.clear();
         self.result = result;
@@ -242,6 +251,7 @@ impl App {
     }
 
     fn swap_project(&mut self, project: Project) -> Project {
+        self.view.fit |= project.start != self.project.start;
         let before = std::mem::replace(&mut self.project, project);
         self.result = engine::schedule(&self.project);
         self.refresh();
@@ -425,10 +435,10 @@ impl App {
         if self.tab != "Project" {
             egui::Panel::top("buttons").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if self.tab == "Home" {
-                        self.list_buttons(ui);
-                    } else {
-                        ui.weak("Coming later");
+                    match self.tab {
+                        "Home" => self.list_buttons(ui),
+                        "View" => self.chart_buttons(ui),
+                        _ => drop(ui.weak("Coming later")),
                     }
                 });
             });
@@ -449,16 +459,23 @@ impl App {
                 }
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| {
-            if self.tab == "Project" {
-                self.finish_edit();
-                self.details(ui);
-            } else {
-                // Forget a date that was typed but not used.
-                self.start_text = self.project.start.format(DATE).to_string();
-                self.list(ui);
-            }
-        });
+        if self.tab == "Project" {
+            self.finish_edit();
+            egui::CentralPanel::default().show(ui, |ui| self.details(ui));
+        } else {
+            // Forget a date that was typed but not used.
+            self.start_text = self.project.start.format(DATE).to_string();
+            let most = (ui.available_width() - 150.0).max(200.0);
+            let (rows, scrolled) = egui::Panel::left("list")
+                .resizable(true)
+                .default_size(700.0_f32.min(most * 0.6))
+                .size_range(150.0..=most)
+                .show(ui, |ui| self.list(ui))
+                .inner;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.chart(ui, rows, scrolled));
+        }
         self.questions(&ctx);
     }
 
@@ -902,5 +919,25 @@ pub mod tests {
     fn long_project_names_still_make_a_usable_file_name() {
         let name = file_name(&"Дом ".repeat(200));
         assert!(name.len() <= 200 && name.ends_with("м.oplan"), "{name}");
+    }
+
+    /// Draws the screens to look at: PICTURES=/some/folder cargo test pictures -- --ignored
+    #[test]
+    #[ignore = "makes pictures for a person to look at"]
+    fn pictures() {
+        let to = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES is a folder"));
+        let dir = TempDir::new("ui-pictures");
+        let mut h = Harness::builder()
+            .with_size([1300.0, 500.0])
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(dir.0.clone()));
+        h.ctx.set_theme(egui::Theme::Light);
+        menu(&mut h, "Open example");
+        for tab in ["Home", "View", "Project"] {
+            click(&mut h, tab);
+            h.remove_cursor();
+            h.run_steps(5);
+            h.render().unwrap().save(to.join(format!("{tab}.png"))).unwrap();
+        }
     }
 }
