@@ -58,6 +58,10 @@ fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()); // follow links
     let mut name = path.file_name().ok_or(ErrorKind::InvalidFilename)?.to_owned();
     name.push(format!(".{}.tmp", std::process::id()));
+    // The swap below would replace a read-only file without complaint on Linux.
+    if fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(std::io::Error::new(ErrorKind::PermissionDenied, "the file is read-only"));
+    }
     let temp = path.with_file_name(name);
     let result = (|| {
         let mut file = File::create(&temp)?;
@@ -117,12 +121,23 @@ impl Lost {
 impl Recovery {
     pub fn start(dir: &Path) -> std::io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let nanos = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
-        let stem = dir.join(format!("{}-{nanos}", std::process::id()));
-        let lock_path = stem.with_extension("lock");
-        let lock = File::create_new(&lock_path)?;
-        lock.lock()?;
-        Ok(Recovery { lock, lock_path, copy_path: stem.with_extension("json") })
+        let mut tries = 0;
+        loop {
+            let nanos = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+            let stem = dir.join(format!("{}-{nanos}", std::process::id()));
+            let lock_path = stem.with_extension("lock");
+            let result = File::create_new(&lock_path).and_then(|f| f.lock().map(|()| f));
+            // Another window opening now can take the new file for a leftover and delete it
+            // before it is locked. Then this one starts again.
+            match result {
+                Ok(lock) if lock_path.exists() => {
+                    return Ok(Recovery { lock, lock_path, copy_path: stem.with_extension("json") });
+                }
+                Err(e) if tries == 100 => return Err(e),
+                Ok(_) if tries == 100 => return Err(ErrorKind::ResourceBusy.into()),
+                _ => tries += 1,
+            }
+        }
     }
 
     pub fn write(&self, path: Option<&Path>, project: &Project) -> std::io::Result<()> {
@@ -149,7 +164,9 @@ impl Recovery {
             if lock_path.extension().is_none_or(|e| e != "lock") {
                 continue;
             }
-            if !File::open(&lock_path).is_ok_and(|f| f.try_lock().is_ok()) {
+            // Held until this file is dealt with, so that its owner cannot lock it halfway.
+            let Ok(lock) = File::open(&lock_path) else { continue };
+            if lock.try_lock().is_err() {
                 continue; // still in use by another window
             }
             let copy_path = lock_path.with_extension("json");
@@ -333,5 +350,70 @@ pub mod tests {
         assert_eq!(recent[0], dir.0.join("10"));
         assert_eq!(recent[1], dir.0.join("11"));
         assert_eq!(load_recent(&dir.0), recent);
+    }
+
+    #[test]
+    fn read_only_files_are_not_replaced() {
+        let dir = TempDir::new("read-only");
+        let path = dir.0.join("x.oplan");
+        save(&path, &example()).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let mut other = example();
+        other.name = "Other".into();
+        let error = save(&path, &other);
+        #[allow(clippy::permissions_set_readonly_false)] // so that Windows can delete it
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(error.unwrap_err().contains("read-only"));
+        assert_eq!(load(&path).unwrap(), example());
+    }
+
+    #[test]
+    fn windows_opened_at_the_same_moment_all_get_recovery() {
+        let dir = TempDir::new("race");
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..150 {
+                        Recovery::find_lost(&dir.0);
+                        let r = Recovery::start(&dir.0).unwrap();
+                        assert!(r.lock_path.exists(), "another window deleted the lock");
+                        r.finish();
+                    }
+                });
+            }
+        });
+    }
+
+    /// Damaged files must give a message or open, never crash.
+    #[test]
+    fn damaged_files_never_crash_the_engine() {
+        let whole = fs::read(V1).unwrap();
+        let dir = TempDir::new("damaged");
+        let path = dir.0.join("x.oplan");
+        let mut random = crate::text::tests::Random(7);
+        let mut opened = 0;
+        for _ in 0..3000 {
+            let mut data = whole.clone();
+            for _ in 0..=random.below(3) {
+                let at = random.below(data.len());
+                // Digits hit numbers and dates, which is where the trouble would be.
+                let digit = b"0123456789-"[random.below(11)];
+                if data[at].is_ascii_digit() || random.below(4) == 0 {
+                    data[at] = digit;
+                } else if let Some(d) = data[at..].iter().position(u8::is_ascii_digit) {
+                    data.splice(at + d..at + d, [digit; 3]);
+                }
+            }
+            fs::write(&path, &data).unwrap();
+            if let Ok(project) = load(&path) {
+                opened += 1;
+                let _ = engine::schedule(&project).map_err(|e| crate::text::explain(&e, &project));
+                crate::text::show_links(&project);
+            }
+        }
+        assert!(opened > 500, "only {opened} got past the file check");
     }
 }

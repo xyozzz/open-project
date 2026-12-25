@@ -178,7 +178,6 @@ impl App {
             return;
         }
         let original = self.cell_text(self.cell.row, self.cell.col);
-        self.notice = None;
         self.scroll = true;
         self.editing = Some(Edit {
             text: text.unwrap_or_else(|| original.clone()),
@@ -195,6 +194,7 @@ impl App {
         if edit.text == edit.original {
             return true;
         }
+        self.notice = None;
         match self.set_cell(self.cell.row, self.cell.col, &edit.text) {
             Ok(()) => true,
             Err(e) => {
@@ -303,6 +303,39 @@ impl App {
         }
     }
 
+    /// If the app was slow, one frame can hold several words with Enter or Tab between them.
+    /// This leaves only as many keys as can be dealt with in order, and keeps the rest.
+    fn hold_back_keys(&mut self, ctx: &egui::Context) {
+        let mut waiting = std::mem::take(&mut self.later);
+        ctx.input_mut(|i| {
+            waiting.append(&mut i.events);
+            let (mut typed, mut full) = (false, false);
+            for event in waiting {
+                let (text, step) = match &event {
+                    Event::Text(_) | Event::Paste(_) => (true, false),
+                    Event::Key { key, pressed: true, .. } => {
+                        (false, matches!(key, Key::Enter | Key::Tab | Key::Insert))
+                    }
+                    _ => {
+                        i.events.push(event);
+                        continue;
+                    }
+                };
+                full |= step && typed;
+                if full {
+                    self.later.push(event);
+                } else {
+                    i.events.push(event);
+                }
+                typed |= text;
+                full |= step;
+            }
+        });
+        if !self.later.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
     /// Keys pressed while a cell is selected but not being typed in.
     fn list_keys(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.has_focus(grid_id()));
@@ -394,6 +427,7 @@ impl App {
                 escape: true,
             };
             ctx.memory_mut(|m| m.set_focus_lock_filter(grid_id(), filter));
+            self.hold_back_keys(&ctx);
             self.list_keys(&ctx);
         }
 
@@ -865,5 +899,117 @@ mod tests {
         type_text(&mut h, " up");
         press(&mut h, Key::Enter);
         assert_eq!(names(&h)[2], "Frame up");
+    }
+
+    #[test]
+    fn a_whole_burst_of_keys_in_one_slow_frame_is_kept_in_order() {
+        let dir = TempDir::new("list-burst");
+        let mut h = start(&dir);
+        h.run_steps(2);
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let text = |t: &str| Event::Text(t.into());
+        // Straight into one frame: the harness gives each queued event its own.
+        h.input_mut().events.extend([
+            text("Di"), text("g"), key(Key::Tab), text("2"), key(Key::Enter),
+        ]);
+        h.run_steps(12);
+        assert_eq!(names(&h), ["Dig"]);
+        assert_eq!(h.state().project.tasks[0].duration, 960);
+
+        select(&mut h, 0, Col::Name);
+        h.input_mut().events.extend([
+            key(Key::Insert), text("A"), key(Key::Enter), key(Key::Enter), text("!"), key(Key::Enter),
+            text("B"), key(Key::Enter),
+        ]);
+        h.run_steps(20);
+        assert_eq!(names(&h), ["A", "Dig!", "B"]);
+    }
+
+    #[test]
+    fn dropped_text_is_always_mentioned() {
+        let dir = TempDir::new("list-dropped");
+        for button in ["Delete task", "Move down", "New task"] {
+            let mut h = example(&dir);
+            select(&mut h, 1, Col::Duration);
+            type_text(&mut h, "soon");
+            click(&mut h, button);
+            let notice = h.state().notice.clone().unwrap_or_default();
+            assert!(notice.contains("\"soon\" was not used"), "{button}: {notice}");
+        }
+    }
+
+    // Two halves, so that they run at the same time.
+    #[test]
+    fn random_keys_never_break_the_project_1() {
+        press_random_keys(3);
+    }
+    #[test]
+    fn random_keys_never_break_the_project_2() {
+        press_random_keys(4);
+    }
+
+    /// Presses over a thousand random keys, checking that everything still adds up.
+    fn press_random_keys(seed: u64) {
+        let dir = TempDir::new(&format!("list-random-{seed}"));
+        let mut random = crate::text::tests::Random(seed);
+        let words = [
+            "Wall", "2", "0", "1", "3SS+1d", "2, 4", "5FF-2d", "1d 4h", "9w", "2000w", "x", "é", " ",
+            "01/02/2027", "31/12/2199", "2FS+3d nonstop",
+        ];
+        let keys = [
+            Key::Enter, Key::Tab, Key::Escape, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft,
+            Key::ArrowRight, Key::Delete, Key::Insert, Key::Home, Key::End, Key::F2, Key::Backspace,
+        ];
+        for round in 0..3 {
+            let mut h = example(&dir);
+            let original = h.state().project.clone();
+            for _ in 0..400 {
+                match random.below(12) {
+                    0..5 => h.event(Event::Text(words[random.below(words.len())].into())),
+                    5..10 => h.key_press(keys[random.below(keys.len())]),
+                    10 => h.key_press_modifiers(
+                        Modifiers::COMMAND,
+                        [Key::Z, Key::Y, Key::ArrowUp, Key::ArrowDown][random.below(4)],
+                    ),
+                    _ => h.key_press_modifiers(Modifiers::SHIFT, Key::Tab),
+                }
+                h.step();
+                let app = h.state();
+                assert_eq!(app.result, engine::schedule(&app.project));
+                assert!(app.result.is_ok(), "round {round}: {:?}", app.result);
+                assert_eq!(app.after, crate::text::show_links(&app.project));
+                assert!(app.undo.len() <= 50 && app.cell.row <= app.project.tasks.len());
+                assert!(app.project.tasks.iter().all(|t| !t.name.trim().is_empty()));
+                for (row, text) in app.after.iter().enumerate() {
+                    let id = app.project.tasks[row].id;
+                    let links = crate::text::read_links(&app.project, row, text).unwrap();
+                    let real: Vec<_> =
+                        app.project.links.iter().filter(|l| l.to == id).copied().collect();
+                    assert_eq!(links, real, "what is shown is what is stored");
+                }
+            }
+            h.state_mut().finish_edit();
+            let path = dir.0.join("r.oplan");
+            crate::files::save(&path, &h.state().project).unwrap();
+            assert_eq!(crate::files::load(&path).unwrap(), h.state().project);
+            let (end, full) = (h.state().project.clone(), h.state().undo.len() == 50);
+            let mut steps = 0;
+            while !h.state().undo.is_empty() {
+                h.state_mut().step_back();
+                steps += 1;
+            }
+            assert!(full || h.state().project == original);
+            for _ in 0..steps {
+                h.state_mut().step_forward();
+            }
+            assert_eq!(h.state().project, end);
+            h.state_mut().unsaved = false;
+        }
     }
 }

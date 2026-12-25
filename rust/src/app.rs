@@ -71,6 +71,8 @@ pub struct App {
     pub scroll: bool,
     /// Something worth saying that does not need an answer.
     pub notice: Option<String>,
+    /// Keys the list has not dealt with yet, when many arrive at once.
+    pub later: Vec<egui::Event>,
 
     start_text: String,
     pub path: Option<PathBuf>,
@@ -113,6 +115,7 @@ impl App {
             editing: None,
             scroll: false,
             notice: None,
+            later: vec![],
             start_text: String::new(),
             path: None,
             unsaved: false,
@@ -141,6 +144,8 @@ impl App {
         self.redo.clear();
         self.cell = Cell { row: 0, col: Col::Name };
         self.scroll = true;
+        self.notice = None;
+        self.later.clear();
         self.path = path;
         self.mark_saved();
     }
@@ -150,7 +155,6 @@ impl App {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
         self.editing = None;
-        self.notice = None;
         self.typing_in = None;
     }
 
@@ -197,17 +201,30 @@ impl App {
 
     /// Like `try_edit`, for a box that changes the project on every key press.
     fn edit_typing(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
+        self.notice = None;
         let same = self.typing_in == Some(name);
+        // Making room first means that an edit always makes the history longer.
+        let before = if same { self.undo.pop() } else { None };
+        if self.undo.len() == UNDO {
+            self.undo.remove(0);
+        }
         let steps = self.undo.len();
         self.try_edit(change);
-        // Keep only the copy from before the typing began.
-        if same && steps > 0 && self.undo.len() > steps {
-            self.undo.pop();
+        let edited = self.undo.len() > steps;
+        if let Some(before) = before {
+            // Keep only the copy from before the typing began.
+            if edited {
+                self.undo.pop();
+            }
+            self.undo.push(before);
         }
-        self.typing_in = Some(name);
+        if same || edited {
+            self.typing_in = Some(name);
+        }
     }
 
     pub fn step_back(&mut self) {
+        self.notice = None;
         self.finish_edit();
         if let Some(project) = self.undo.pop() {
             let now = self.swap_project(project);
@@ -216,6 +233,7 @@ impl App {
     }
 
     pub fn step_forward(&mut self) {
+        self.notice = None;
         self.finish_edit();
         if let Some(project) = self.redo.pop() {
             let now = self.swap_project(project);
@@ -436,6 +454,8 @@ impl App {
                 self.finish_edit();
                 self.details(ui);
             } else {
+                // Forget a date that was typed but not used.
+                self.start_text = self.project.start.format(DATE).to_string();
                 self.list(ui);
             }
         });
@@ -521,7 +541,8 @@ impl App {
             ui.horizontal(|ui| {
                 let date = read_date(&self.start_text);
                 let mut edit = egui::TextEdit::singleline(&mut self.start_text).desired_width(90.0);
-                if date.is_none() {
+                let used = date == Some(self.project.start.date());
+                if !used {
                     edit = edit.text_color(Color32::RED);
                 }
                 if ui.add(edit).labelled_by(label.id).changed()
@@ -534,6 +555,8 @@ impl App {
                 }
                 if date.is_none() {
                     ui.colored_label(Color32::RED, "Use day/month/year, like 25/12/2026");
+                } else if !used {
+                    ui.colored_label(Color32::RED, "Not used, see the message below");
                 }
             });
             ui.end_row();
@@ -654,6 +677,8 @@ impl eframe::App for App {
 fn file_name(name: &str) -> String {
     let safe: String =
         name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    // Most systems allow 255 bytes, and saving needs some spare for its temporary file.
+    let safe = &safe[..safe.floor_char_boundary(190)];
     let safe = safe.trim_matches(|c: char| c == '.' || c.is_whitespace());
     format!("{}.{EXTENSION}", if safe.is_empty() { "Project" } else { safe })
 }
@@ -668,6 +693,7 @@ fn system_picker(pick: Pick) -> Option<PathBuf> {
 
 #[cfg(test)]
 pub mod tests {
+    use chrono::NaiveDateTime;
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
@@ -814,5 +840,67 @@ pub mod tests {
     fn file_names() {
         assert_eq!(file_name("Plot 3/4: \"North\""), "Plot 3-4- -North-.oplan");
         assert_eq!(file_name(" .. "), "Project.oplan");
+    }
+
+    #[test]
+    fn typing_in_details_never_damages_undo() {
+        let dir = TempDir::new("ui-typing");
+        let mut h = start(&dir);
+        let app = h.state_mut();
+        for i in 0..UNDO {
+            app.edit(|p| p.name = format!("Job {i}")).unwrap();
+        }
+        for text in ["a", "ab", "abc"] {
+            app.edit_typing("name", |p| p.name = text.into());
+        }
+        app.step_back();
+        assert_eq!(app.project.name, format!("Job {}", UNDO - 1), "a word is one step");
+        app.step_back();
+        assert_eq!(app.project.name, format!("Job {}", UNDO - 2), "older steps are still there");
+
+        // The first key press is refused, the second is fine and must be undoable.
+        for older in [0, UNDO] {
+            app.show_project(new_project(), None);
+            for i in 0..older {
+                app.edit(|p| p.name = format!("Job {i}")).unwrap();
+            }
+            let before = app.project.clone();
+            app.edit_typing("start", |p| p.start = NaiveDateTime::MAX);
+            assert!(app.notice.is_some() && app.project == before);
+            app.edit_typing("start", |p| p.start += chrono::TimeDelta::days(7));
+            app.step_back();
+            assert_eq!(app.project, before);
+        }
+    }
+
+    #[test]
+    fn a_refused_start_date_is_not_shown_as_if_it_was_used() {
+        let dir = TempDir::new("ui-refused");
+        let mut h = start(&dir);
+        let near = h.state().project.start;
+        h.state_mut()
+            .edit(|p| {
+                p.tasks.push(engine::Task::new(engine::TaskId(1), "Dig", 480));
+                p.tasks[0].constraint = engine::Constraint::StartNoEarlier(near);
+            })
+            .unwrap();
+        click(&mut h, "Project");
+        h.get_by_label("Start date").focus();
+        h.run_steps(2);
+        for _ in 0..12 {
+            h.key_press(Key::Backspace);
+        }
+        h.get_by_label("Start date").type_text("01/01/2199");
+        h.run_steps(3);
+        assert_eq!(h.state().project.start, near);
+        h.get_by_label_contains("Not used");
+        click(&mut h, "Home");
+        assert_eq!(h.state().start_text, near.format(DATE).to_string());
+    }
+
+    #[test]
+    fn long_project_names_still_make_a_usable_file_name() {
+        let name = file_name(&"Дом ".repeat(200));
+        assert!(name.len() <= 200 && name.ends_with("м.oplan"), "{name}");
     }
 }
