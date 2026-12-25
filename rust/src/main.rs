@@ -3,6 +3,8 @@
 
 mod app;
 mod files;
+mod list;
+mod text;
 
 use chrono::{Days, Local, NaiveDate, NaiveTime};
 use eframe::egui;

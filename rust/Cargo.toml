@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.38.1", features = ["persistence"] }
+egui_extras = { version = "0.38.1", default-features = false }
 engine = { path = "engine" }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }

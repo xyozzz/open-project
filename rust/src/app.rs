@@ -3,22 +3,29 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::{DateTime, Local};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use engine::{Project, Schedule};
 
 use crate::files::{self, EXTENSION, Lost, Recovery};
+use crate::list::{Cell, Col, Edit};
+use crate::text::{DATE, explain, read_date, show_links};
 use crate::{example, new_project};
 
 const TABS: [&str; 6] = ["Home", "View", "Project", "Allocation", "BIM", "Format"];
 const AUTOSAVE: Duration = Duration::from_secs(5);
-const DATE: &str = "%d/%m/%Y";
+/// How many edits can be undone. Each keeps a copy of the project.
+const UNDO: usize = 50;
 
 const NEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const SAVE_AS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const UNDO_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const REDO_KEY_2: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 
 /// Something that replaces or closes the current project.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,11 +55,26 @@ struct Picking {
 
 pub struct App {
     tab: &'static str,
-    project: Project,
-    result: Result<Schedule, engine::Error>,
+    pub project: Project,
+    /// The dates. Worked out again by every edit.
+    pub result: Result<Schedule, engine::Error>,
+    /// The "Comes after" text of each task.
+    pub after: Vec<String>,
+    pub undo: Vec<Project>,
+    pub redo: Vec<Project>,
+    /// The box being typed in, so that a word is undone in one go.
+    typing_in: Option<&'static str>,
+
+    pub cell: Cell,
+    pub editing: Option<Edit>,
+    /// Bring the selected row into view.
+    pub scroll: bool,
+    /// Something worth saying that does not need an answer.
+    pub notice: Option<String>,
+
     start_text: String,
-    path: Option<PathBuf>,
-    unsaved: bool,
+    pub path: Option<PathBuf>,
+    pub unsaved: bool,
 
     /// Waiting for "save your changes?" to be answered.
     asking: Option<Next>,
@@ -83,6 +105,14 @@ impl App {
             tab: "Home",
             project: new_project(),
             result: Err(engine::Error::DateOutOfRange), // replaced just below
+            after: vec![],
+            undo: vec![],
+            redo: vec![],
+            typing_in: None,
+            cell: Cell { row: 0, col: Col::Name },
+            editing: None,
+            scroll: false,
+            notice: None,
             start_text: String::new(),
             path: None,
             unsaved: false,
@@ -104,11 +134,24 @@ impl App {
     }
 
     fn show_project(&mut self, project: Project, path: Option<PathBuf>) {
-        self.start_text = project.start.format(DATE).to_string();
         self.result = engine::schedule(&project);
         self.project = project;
+        self.refresh();
+        self.undo.clear();
+        self.redo.clear();
+        self.cell = Cell { row: 0, col: Col::Name };
+        self.scroll = true;
         self.path = path;
         self.mark_saved();
+    }
+
+    /// Updates what is worked out from the project, apart from the dates.
+    fn refresh(&mut self) {
+        self.start_text = self.project.start.format(DATE).to_string();
+        self.after = show_links(&self.project);
+        self.editing = None;
+        self.notice = None;
+        self.typing_in = None;
     }
 
     fn mark_saved(&mut self) {
@@ -119,9 +162,77 @@ impl App {
         }
     }
 
-    /// Call after every change to the project.
-    fn changed(&mut self) {
+    /// Every change to the project goes through here. One that would leave the dates
+    /// impossible to work out is refused, with the reason.
+    pub fn edit(&mut self, change: impl FnOnce(&mut Project)) -> Result<(), String> {
+        let mut project = self.project.clone();
+        change(&mut project);
+        if project == self.project {
+            return Ok(());
+        }
+        let result = engine::schedule(&project);
+        // A project that was already broken can still be edited, or it could never be fixed.
+        if let Err(e) = &result
+            && self.result.is_ok()
+        {
+            return Err(explain(e, &project));
+        }
+        if self.undo.len() == UNDO {
+            self.undo.remove(0);
+        }
+        self.undo.push(std::mem::replace(&mut self.project, project));
+        self.redo.clear();
+        self.result = result;
+        self.refresh();
+        self.mark_unsaved();
+        Ok(())
+    }
+
+    /// Like `edit`, for changes that have no text box to show a refusal next to.
+    pub fn try_edit(&mut self, change: impl FnOnce(&mut Project)) {
+        if let Err(e) = self.edit(change) {
+            self.notice = Some(e);
+        }
+    }
+
+    /// Like `try_edit`, for a box that changes the project on every key press.
+    fn edit_typing(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
+        let same = self.typing_in == Some(name);
+        let steps = self.undo.len();
+        self.try_edit(change);
+        // Keep only the copy from before the typing began.
+        if same && steps > 0 && self.undo.len() > steps {
+            self.undo.pop();
+        }
+        self.typing_in = Some(name);
+    }
+
+    pub fn step_back(&mut self) {
+        self.finish_edit();
+        if let Some(project) = self.undo.pop() {
+            let now = self.swap_project(project);
+            self.redo.push(now);
+        }
+    }
+
+    pub fn step_forward(&mut self) {
+        self.finish_edit();
+        if let Some(project) = self.redo.pop() {
+            let now = self.swap_project(project);
+            self.undo.push(now);
+        }
+    }
+
+    fn swap_project(&mut self, project: Project) -> Project {
+        let before = std::mem::replace(&mut self.project, project);
         self.result = engine::schedule(&self.project);
+        self.refresh();
+        self.mark_unsaved();
+        self.scroll = true;
+        before
+    }
+
+    fn mark_unsaved(&mut self) {
         self.unsaved = true;
         self.copy_due = true;
     }
@@ -152,6 +263,7 @@ impl App {
     }
 
     fn save(&mut self, ctx: &egui::Context, then: Option<Next>) {
+        self.finish_edit();
         match self.path.clone() {
             None => self.pick(ctx, true, then),
             Some(path) => {
@@ -166,6 +278,7 @@ impl App {
 
     /// Does it now, or asks about unsaved changes first.
     fn request(&mut self, ctx: &egui::Context, next: Next) {
+        self.finish_edit();
         if self.unsaved {
             self.asking = Some(next);
         } else {
@@ -188,6 +301,7 @@ impl App {
 
     /// Opens the file window on its own thread, so this window keeps responding.
     fn pick(&mut self, ctx: &egui::Context, saving: bool, then: Option<Next>) {
+        self.finish_edit();
         let pick = if saving { Pick::Save(file_name(&self.project.name)) } else { Pick::Open };
         let (send, answer) = channel();
         let (picker, ctx) = (self.picker.clone(), ctx.clone());
@@ -259,7 +373,11 @@ impl App {
         let ctx = ui.ctx().clone();
         self.finish_picking(&ctx);
         self.back_up(&ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.unsaved {
+        let closing = ctx.input(|i| i.viewport().close_requested()) && !self.quitting;
+        if closing {
+            self.finish_edit();
+        }
+        if closing && self.unsaved {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.picking = None;
             self.asking = Some(Next::Quit);
@@ -286,15 +404,41 @@ impl App {
                 }
             });
         });
+        if self.tab != "Project" {
+            egui::Panel::top("buttons").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.tab == "Home" {
+                        self.list_buttons(ui);
+                    } else {
+                        ui.weak("Coming later");
+                    }
+                });
+            });
+        }
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(if self.unsaved { "Not saved" } else { "No unsaved changes" });
                 if let Some(path) = &self.path {
                     ui.weak(path.display().to_string());
                 }
+                if let (Ok(s), false) = (&self.result, self.project.tasks.is_empty()) {
+                    ui.separator();
+                    ui.label(format!("Job finishes {}", s.finish.format(DATE)));
+                }
+                if let Some(notice) = &self.notice {
+                    ui.separator();
+                    ui.colored_label(Color32::from_rgb(180, 80, 0), notice);
+                }
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| self.details(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.tab == "Project" {
+                self.finish_edit();
+                self.details(ui);
+            } else {
+                self.list(ui);
+            }
+        });
         self.questions(&ctx);
     }
 
@@ -309,6 +453,13 @@ impl App {
             self.request(ctx, Next::ChooseFile);
         } else if pressed(&NEW) {
             self.request(ctx, Next::New);
+        } else if !ctx.text_edit_focused() {
+            // A text box has its own undo while it is being typed in.
+            if pressed(&REDO_KEY) || pressed(&REDO_KEY_2) {
+                self.step_forward();
+            } else if pressed(&UNDO_KEY) {
+                self.step_back();
+            }
         }
     }
 
@@ -360,8 +511,9 @@ impl App {
         ui.add_space(8.0);
         egui::Grid::new("details").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             let label = ui.label("Name");
-            if ui.text_edit_singleline(&mut self.project.name).labelled_by(label.id).changed() {
-                self.changed();
+            let mut name = self.project.name.clone();
+            if ui.text_edit_singleline(&mut name).labelled_by(label.id).changed() {
+                self.edit_typing("name", |p| p.name = name);
             }
             ui.end_row();
 
@@ -376,8 +528,9 @@ impl App {
                     && let Some(date) = read_date(&self.start_text)
                     && date != self.project.start.date()
                 {
-                    self.project.start = date.and_time(self.project.start.time());
-                    self.changed();
+                    let typed = self.start_text.clone();
+                    self.edit_typing("start", |p| p.start = date.and_time(p.start.time()));
+                    self.start_text = typed; // not tidied up halfway through typing
                 }
                 if date.is_none() {
                     ui.colored_label(Color32::RED, "Use day/month/year, like 25/12/2026");
@@ -393,7 +546,7 @@ impl App {
             match &self.result {
                 Ok(_) if self.project.tasks.is_empty() => ui.label("No tasks yet"),
                 Ok(s) => ui.label(s.finish.format(DATE).to_string()),
-                Err(e) => ui.colored_label(Color32::RED, e.to_string()),
+                Err(e) => ui.colored_label(Color32::RED, explain(e, &self.project)),
             };
             ui.end_row();
         });
@@ -467,7 +620,7 @@ impl App {
         } else if let Some(i) = restore {
             let lost = self.lost.remove(i);
             self.show_project(lost.project.clone(), lost.path.clone());
-            self.changed();
+            self.mark_unsaved();
             // Only drop the old copy once the work is safely in this app's own copy.
             if let Some(r) = &self.recovery
                 && r.write(self.path.as_deref(), &self.project).is_ok()
@@ -497,11 +650,6 @@ impl eframe::App for App {
     }
 }
 
-fn read_date(text: &str) -> Option<NaiveDate> {
-    let date = NaiveDate::parse_from_str(text.trim(), DATE).ok()?;
-    (1950..=2200).contains(&date.year()).then_some(date)
-}
-
 /// The project name with anything Windows or Linux forbids in file names replaced.
 fn file_name(name: &str) -> String {
     let safe: String =
@@ -519,24 +667,25 @@ fn system_picker(pick: Pick) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
     use crate::files::tests::TempDir;
 
-    fn start(dir: &TempDir) -> Harness<'static, App> {
+    pub fn start(dir: &TempDir) -> Harness<'static, App> {
         Harness::builder()
             .with_size([900.0, 600.0])
+            .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(dir.0.clone()))
     }
-    fn click(h: &mut Harness<App>, label: &str) {
+    pub fn click(h: &mut Harness<App>, label: &str) {
         h.get_by_label(label).click();
         h.run_steps(4);
     }
-    fn menu(h: &mut Harness<App>, item: &str) {
+    pub fn menu(h: &mut Harness<App>, item: &str) {
         click(h, "File");
-        h.get_by(|n| n.label().is_some_and(|l| l.starts_with(item))).click();
+        h.get_by(|n| n.label().is_some_and(|l| l.starts_with(item) && l != "New task")).click();
         h.run_steps(4);
     }
     /// Makes the file window answer straight away.
@@ -554,8 +703,7 @@ mod tests {
         panic!("the file window never answered");
     }
     fn rename(h: &mut Harness<App>, name: &str) {
-        h.state_mut().project.name = name.into();
-        h.state_mut().changed();
+        h.state_mut().edit(|p| p.name = name.into()).unwrap();
         h.run_steps(2);
     }
 
@@ -565,6 +713,7 @@ mod tests {
         let mut h = start(&dir);
         menu(&mut h, "Open example");
         assert_eq!(h.state().project.tasks.len(), 6);
+        click(&mut h, "Project");
         h.get_by_label("Name").focus();
         h.run_steps(2);
         h.get_by_label("Name").type_text("!");
@@ -662,11 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn dates_and_file_names() {
-        assert_eq!(read_date(" 5/1/2026 "), NaiveDate::from_ymd_opt(2026, 1, 5));
-        for bad in ["", "31/02/2026", "5/1/26", "2026-01-05", "tomorrow"] {
-            assert_eq!(read_date(bad), None, "{bad}");
-        }
+    fn file_names() {
         assert_eq!(file_name("Plot 3/4: \"North\""), "Plot 3-4- -North-.oplan");
         assert_eq!(file_name(" .. "), "Project.oplan");
     }
