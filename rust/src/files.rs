@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub const EXTENSION: &str = "oplan";
 const FORMAT: &str = "open-project";
 /// Raise this when older versions of the app could misread the file.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize)]
 struct FileOut<'a> {
@@ -238,7 +238,9 @@ pub mod tests {
         let json = |p: &Path| {
             serde_json::from_slice::<serde_json::Value>(&fs::read(p).unwrap()).unwrap()
         };
-        assert_eq!(json(&copy), json(Path::new(V1)));
+        let (mut copy, old) = (json(&copy), json(Path::new(V1)));
+        copy["version"] = old["version"].clone();
+        assert_eq!(copy, old);
     }
 
     #[test]

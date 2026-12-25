@@ -40,6 +40,8 @@ pub struct TaskDates {
     pub critical: bool,
     /// What decides the early dates. Ties are all listed.
     pub drivers: Vec<Driver>,
+    /// The planned dates of each piece of a split task. Empty if it is in one piece.
+    pub pieces: Vec<(Time, Time)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,7 @@ pub struct GroupDates {
 
 struct Node<'a> {
     table: &'a WorkTable<'a>,
+    /// From start to finish in working minutes, with any pauses.
     duration: i64,
 }
 
@@ -173,7 +176,8 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
         }
         nodes.push(Node {
             table: task.calendar.map_or(Ok(default_table), table)?,
-            duration: task.duration as i64,
+            duration: task.duration as i64
+                + task.splits_in_use().map(|s| s.gap as i64).sum::<i64>(),
         });
     }
 
@@ -304,6 +308,15 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
         if task.deadline.is_some_and(|d| planned_finish > to_minutes(d)) {
             warnings.push(Warning::DeadlineMissed(task.id));
         }
+        let mut pieces = vec![];
+        if task.splits_in_use().next().is_some() {
+            for (from, to) in task.pieces() {
+                pieces.push((
+                    from_minutes(node.table.start_at(planned[i] + from)?),
+                    from_minutes(node.table.finish_at(planned[i] + to)?),
+                ));
+            }
+        }
         tasks.insert(
             task.id,
             TaskDates {
@@ -317,6 +330,7 @@ pub fn schedule(project: &Project) -> Result<Schedule, Error> {
                 free_float: free[i],
                 critical: total_float <= 0,
                 drivers: std::mem::take(&mut drivers[i]),
+                pieces,
             },
         );
     }

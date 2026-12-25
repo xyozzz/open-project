@@ -24,8 +24,7 @@ impl Units {
 
     /// `None` means the project's default calendar.
     pub fn of(project: &Project, calendar: Option<CalendarId>) -> Self {
-        let id = calendar.unwrap_or(project.default_calendar);
-        let Some((_, c)) = project.calendars.iter().find(|(i, _)| *i == id) else {
+        let Some(c) = project.calendar(calendar) else {
             return Units { day: 480, week: 5 * 480 };
         };
         let day = c.day_minutes.max(1);

@@ -2,7 +2,7 @@
 
 use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
-use engine::{LinkKind, TaskId, Time};
+use engine::{Constraint, Link, LinkKind, Split, TaskId, Time};
 
 use crate::app::App;
 use crate::list::{Cell, Col, HEADER, ROW};
@@ -26,11 +26,25 @@ pub struct View {
     pub scroll_to: Option<f32>,
     /// Where things were drawn on the last frame.
     canvas: Option<Canvas>,
+    pub drag: Option<Drag>,
+    /// The row and date of the last right click.
+    menu: Option<(usize, NaiveDate)>,
+}
+
+/// What the mouse is doing while its button is held on the chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drag {
+    Pan,
+    /// Piece 0 moves the whole task, a later one changes the pause before it.
+    Move { row: usize, piece: usize, grabbed: f32 },
+    /// Pulls the end of the last piece.
+    Resize { row: usize },
+    Link { row: usize, from_finish: bool },
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { left: 0.0, scale: 20.0, fit: true, scroll_to: None, canvas: None }
+        View { left: 0.0, scale: 20.0, fit: true, scroll_to: None, canvas: None, drag: None, menu: None }
     }
 }
 
@@ -59,6 +73,10 @@ impl Canvas {
     fn time(&self, x: f32) -> Time {
         let days = self.left + (x - self.body.left()) as f64 / self.scale as f64;
         chrono::DateTime::from_timestamp((days * 86400.0) as i64, 0).unwrap_or_default().naive_utc()
+    }
+    /// The nearest midnight.
+    fn midnight(&self, x: f32) -> NaiveDate {
+        (self.time(x) + chrono::TimeDelta::hours(12)).date()
     }
     /// The middle of a row.
     fn y(&self, row: usize) -> f32 {
@@ -131,6 +149,15 @@ fn link_line(from: Pos2, out: f32, to: Pos2, into: f32) -> Vec<Pos2> {
     line
 }
 
+fn task_is_split(task: &engine::Task) -> bool {
+    task.splits_in_use().next().is_some()
+}
+
+/// The dot beside a bar that links are drawn from.
+fn handle(bar: Rect, finish: bool) -> Pos2 {
+    if finish { bar.right_center() + vec2(9.0, 0.0) } else { bar.left_center() - vec2(9.0, 0.0) }
+}
+
 impl App {
     pub fn chart_buttons(&mut self, ui: &mut egui::Ui) {
         if ui.button("Zoom in").clicked() {
@@ -151,7 +178,7 @@ impl App {
             self.centre_on(start);
         }
         ui.separator();
-        ui.weak("On the chart: drag to move, Ctrl+wheel to zoom, Shift+wheel to go sideways");
+        ui.weak("Drag the chart to move it. Ctrl+wheel zooms, Shift+wheel goes sideways. Right-click a bar for more");
     }
 
     pub fn dates_of(&self, row: usize) -> Option<&engine::TaskDates> {
@@ -213,7 +240,17 @@ impl App {
                 self.pan(wheel, scrolled, rows.height());
             }
         }
-        if response.dragged() {
+        if response.drag_started()
+            && let (Some(canvas), Some(origin)) =
+                (self.view.canvas, ui.input(|i| i.pointer.press_origin()))
+        {
+            self.finish_edit();
+            self.view.drag = Some(self.what_is_at(&canvas, origin).unwrap_or(Drag::Pan));
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.view.drag = None;
+        }
+        if response.dragged() && self.view.drag == Some(Drag::Pan) {
             self.pan(response.drag_delta(), scrolled, rows.height());
         }
 
@@ -222,7 +259,23 @@ impl App {
         self.view.canvas = Some(canvas);
         self.draw_chart(ui, &canvas);
 
-        let row_at = |p: Pos2| canvas.row(p.y).filter(|r| body.contains(p) && *r < self.project.tasks.len());
+        if let Some(drag) = self.view.drag {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.draw_drag(ui, &canvas, drag, pos);
+                if response.drag_stopped() {
+                    self.view.drag = None;
+                    self.drop_at(&canvas, drag, pos);
+                    self.focus_list(ui.ctx());
+                }
+            } else {
+                self.view.drag = None;
+            }
+        } else if let Some(pos) = response.hover_pos() {
+            self.draw_handles(ui, &canvas, pos);
+        }
+
+        let count = self.project.tasks.len();
+        let row_at = |p: Pos2| canvas.row(p.y).filter(|r| body.contains(p) && *r < count);
         let hovered = response.hover_pos().filter(|_| !response.dragged());
         if let Some(row) = hovered.and_then(|p| self.bar_at(&canvas, p)) {
             let task = &self.project.tasks[row];
@@ -243,6 +296,249 @@ impl App {
             self.cell = Cell { row, col: Col::Name };
             self.focus_list(ui.ctx());
         }
+        if response.secondary_clicked() {
+            let at = response.interact_pointer_pos();
+            self.view.menu = at.and_then(|p| Some((row_at(p)?, canvas.midnight(p.x))));
+            if let Some((row, _)) = self.view.menu {
+                self.finish_edit();
+                self.cell = Cell { row, col: Col::Name };
+            }
+        }
+        if let Some((row, date)) = self.view.menu {
+            response.context_menu(|ui| self.bar_menu(ui, row, date));
+        }
+    }
+
+    fn bar_menu(&mut self, ui: &mut egui::Ui, row: usize, date: NaiveDate) {
+        if row >= self.project.tasks.len() {
+            return;
+        }
+        let split = self.split_at(row, date);
+        let text = format!("Split at {}", date.format("%a %d/%m/%Y"));
+        if ui.add_enabled(split.is_some(), egui::Button::new(text)).clicked()
+            && let Some(split) = &split
+        {
+            self.try_edit(|p| p.tasks[row].splits = split.clone());
+        }
+        let pieces = task_is_split(&self.project.tasks[row]);
+        if ui.add_enabled(pieces, egui::Button::new("Join the pieces")).clicked() {
+            self.try_edit(|p| p.tasks[row].splits.clear());
+        }
+        let held = self.project.tasks[row].constraint != Constraint::Asap;
+        if ui.add_enabled(held, egui::Button::new("Let it start as soon as it can")).clicked() {
+            self.try_edit(|p| p.tasks[row].constraint = Constraint::Asap);
+        }
+        let id = self.project.tasks[row].id;
+        let linked = self.project.links.iter().any(|l| l.from == id || l.to == id);
+        if ui.add_enabled(linked, egui::Button::new("Remove its links")).clicked() {
+            self.try_edit(|p| p.links.retain(|l| l.from != id && l.to != id));
+        }
+        ui.separator();
+        if ui.button("Delete task").clicked() {
+            self.cell.row = row;
+            self.delete_task();
+        }
+    }
+
+    /// The task's pauses with a new one-day pause that starts at the end of the day before.
+    fn split_at(&self, row: usize, date: NaiveDate) -> Option<Vec<Split>> {
+        let task = self.project.tasks.get(row)?;
+        let calendar = self.project.calendar(task.calendar)?;
+        let time = date.and_time(NaiveTime::MIN);
+        // The work done by then is what every piece has done, without the pauses.
+        let after: i64 = self.pieces(row).iter().map(|(a, b)| calendar.work_between(*a, time.min(*b))).sum();
+        let after = u32::try_from(after).ok().filter(|a| (1..task.duration).contains(a))?;
+        let mut splits: Vec<Split> = task.splits_in_use().collect();
+        if splits.iter().any(|s| s.after == after) {
+            return None; // already split here
+        }
+        splits.push(Split { after, gap: calendar.day_minutes.max(1) });
+        splits.sort_by_key(|s| s.after);
+        Some(splits)
+    }
+
+    fn pieces(&self, row: usize) -> Vec<(Time, Time)> {
+        match self.dates_of(row) {
+            Some(d) if d.pieces.is_empty() => vec![(d.start, d.finish)],
+            Some(d) => d.pieces.clone(),
+            None => vec![],
+        }
+    }
+
+    /// What a press here would take hold of.
+    fn what_is_at(&self, canvas: &Canvas, pos: Pos2) -> Option<Drag> {
+        let row = canvas.row(pos.y).filter(|_| canvas.body.contains(pos))?;
+        let bar = self.bar(canvas, row)?;
+        for from_finish in [false, true] {
+            if handle(bar, from_finish).distance(pos) <= 6.0 {
+                return Some(Drag::Link { row, from_finish });
+            }
+        }
+        if (pos.y - bar.center().y).abs() > HALF + 2.0 {
+            return None;
+        }
+        if self.project.tasks[row].duration > 0 {
+            let edge = bar.right() - (bar.width() / 3.0).min(6.0)..=bar.right() + 3.0;
+            if edge.contains(&pos.x) {
+                return Some(Drag::Resize { row });
+            }
+        }
+        let pieces = self.pieces(row);
+        let piece = pieces.iter().rposition(|p| canvas.x(p.0) - 3.0 <= pos.x)?;
+        let (from, to) = (canvas.x(pieces[piece].0), canvas.x(pieces[piece].1));
+        let on_it = pos.x <= to + 3.0 || bar.contains(pos) && pieces.len() == 1;
+        on_it.then_some(Drag::Move { row, piece, grabbed: pos.x - from })
+    }
+
+    /// The date a dragged bar would start on, or the end of a stretched one.
+    fn drag_date(&self, canvas: &Canvas, drag: Drag, pos: Pos2) -> Option<NaiveDate> {
+        match drag {
+            Drag::Move { row, piece, grabbed } => {
+                // From the start of its day, so that a small nudge does not change the date.
+                let start = self.pieces(row).get(piece)?.0;
+                let into_day = canvas.x(start) - canvas.day_x(start.date());
+                Some(canvas.midnight(pos.x - grabbed - into_day))
+            }
+            Drag::Resize { .. } => Some(canvas.midnight(pos.x)),
+            _ => None,
+        }
+    }
+
+    /// Where a link dropped here would arrive: the row, and whether at its finish.
+    fn link_target(&self, canvas: &Canvas, row: usize, pos: Pos2) -> Option<(usize, bool)> {
+        let target = canvas.row(pos.y).filter(|r| *r != row && canvas.body.contains(pos))?;
+        let bar = self.bar(canvas, target)?;
+        let near = bar.expand2(vec2(16.0, ROW / 2.0)).contains(pos);
+        near.then_some((target, bar.width() > 20.0 && pos.x > bar.center().x))
+    }
+
+    fn drop_at(&mut self, canvas: &Canvas, drag: Drag, pos: Pos2) {
+        let date = self.drag_date(canvas, drag, pos);
+        match (drag, date) {
+            (Drag::Move { row, piece: 0, .. }, Some(date)) => {
+                if self.dates_of(row).is_some_and(|d| d.start.date() != date)
+                    && let Err(e) = self.set_start(row, date)
+                {
+                    self.notice = Some(e);
+                }
+            }
+            (Drag::Move { row, piece, .. }, Some(date)) => {
+                let before = self.pieces(row)[piece - 1].1;
+                let task = &self.project.tasks[row];
+                let Some(calendar) = self.project.calendar(task.calendar) else { return };
+                let gap = calendar.work_between(before, date.and_time(NaiveTime::MIN)).max(0) as u32;
+                let mut splits: Vec<Split> = task.splits_in_use().collect();
+                // Pushed up against the piece before, they become one again.
+                if gap == 0 {
+                    splits.remove(piece - 1);
+                } else {
+                    splits[piece - 1].gap = gap;
+                }
+                self.try_edit(|p| p.tasks[row].splits = splits);
+            }
+            (Drag::Resize { row }, Some(date)) => {
+                let Some(&(start, finish)) = self.pieces(row).last() else { return };
+                let task = &self.project.tasks[row];
+                let Some(calendar) = self.project.calendar(task.calendar) else { return };
+                if finish.date().succ_opt() == Some(date) {
+                    return; // still the same day
+                }
+                let done = task.splits_in_use().last().map_or(0, |s| s.after);
+                let work = calendar.work_between(start, date.and_time(NaiveTime::MIN)) as u32;
+                let least = calendar.day_minutes.max(1);
+                self.try_edit(|p| p.tasks[row].duration = done + if work == 0 { least } else { work });
+            }
+            (Drag::Link { row, from_finish }, _) => {
+                let Some((target, at_finish)) = self.link_target(canvas, row, pos) else { return };
+                let kind = match (from_finish, at_finish) {
+                    (true, false) => LinkKind::FinishToStart,
+                    (false, false) => LinkKind::StartToStart,
+                    (true, true) => LinkKind::FinishToFinish,
+                    (false, true) => LinkKind::StartToFinish,
+                };
+                let (from, to) = (self.project.tasks[row].id, self.project.tasks[target].id);
+                self.try_edit(|p| p.links.push(Link::new(from, to, kind)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows what would happen if the button was let go here.
+    fn draw_drag(&self, ui: &egui::Ui, canvas: &Canvas, drag: Drag, pos: Pos2) {
+        let painter = ui.painter_at(canvas.body);
+        let colour = ui.visuals().text_color();
+        let label = |x: f32, y: f32, text: String| {
+            let font = FontId::proportional(12.0);
+            let galley = painter.layout_no_wrap(text, font, colour);
+            let at = pos2(x, y - ROW * 0.5 - galley.size().y);
+            painter.rect_filled(
+                Rect::from_min_size(at, galley.size()).expand(3.0),
+                2.0,
+                ui.visuals().window_fill,
+            );
+            painter.galley(at, galley, colour);
+        };
+        let outline = Stroke::new(1.5, colour);
+        match (drag, self.drag_date(canvas, drag, pos)) {
+            (Drag::Move { row, piece, .. }, Some(date)) => {
+                let Some((start, finish)) = self.pieces(row).get(piece).copied() else { return };
+                let by = canvas.day_x(date) - canvas.day_x(start.date());
+                let y = canvas.y(row);
+                let ghost = Rect::from_x_y_ranges(
+                    canvas.x(start) + by..=canvas.x(finish) + by,
+                    y - HALF..=y + HALF,
+                );
+                painter.rect_stroke(ghost, 2.0, outline, egui::StrokeKind::Outside);
+                label(ghost.left(), y, date.format("Start %a %d/%m/%Y").to_string());
+            }
+            (Drag::Resize { row }, Some(date)) => {
+                let Some(&(start, _)) = self.pieces(row).last() else { return };
+                let (x, y) = (canvas.x(start), canvas.y(row));
+                let end = canvas.day_x(date).max(x + 2.0);
+                let ghost = Rect::from_x_y_ranges(x..=end, y - HALF..=y + HALF);
+                painter.rect_stroke(ghost, 2.0, outline, egui::StrokeKind::Outside);
+                let last = date.pred_opt().unwrap_or(date).max(start.date());
+                label(end, y, last.format("Finish %a %d/%m/%Y").to_string());
+            }
+            (Drag::Link { row, from_finish }, _) => {
+                let Some(bar) = self.bar(canvas, row) else { return };
+                painter.line_segment([handle(bar, from_finish), pos], outline);
+                if let Some((target, at_finish)) = self.link_target(canvas, row, pos)
+                    && let Some(bar) = self.bar(canvas, target)
+                {
+                    painter.rect_stroke(bar.expand(1.0), 2.0, outline, egui::StrokeKind::Outside);
+                    let words = |finish| if finish { "finish" } else { "start" };
+                    let text = format!(
+                        "{} of \"{}\" to {} of \"{}\"",
+                        words(from_finish),
+                        self.project.tasks[row].name,
+                        words(at_finish),
+                        self.project.tasks[target].name
+                    );
+                    label(pos.x + 12.0, pos.y, text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The dots to draw links from, on the row under the mouse.
+    fn draw_handles(&self, ui: &egui::Ui, canvas: &Canvas, pos: Pos2) {
+        let Some(row) = canvas.row(pos.y).filter(|_| canvas.body.contains(pos)) else { return };
+        let Some(bar) = self.bar(canvas, row) else { return };
+        if !bar.expand2(vec2(24.0, HALF)).contains(pos) {
+            return;
+        }
+        let painter = ui.painter_at(canvas.body);
+        for from_finish in [false, true] {
+            painter.circle(handle(bar, from_finish), 4.0, Color32::WHITE, Stroke::new(1.5, LINK));
+        }
+        ui.ctx().set_cursor_icon(match self.what_is_at(canvas, pos) {
+            Some(Drag::Link { .. }) => egui::CursorIcon::Crosshair,
+            Some(Drag::Resize { .. }) => egui::CursorIcon::ResizeHorizontal,
+            Some(Drag::Move { .. }) => egui::CursorIcon::Grab,
+            _ => return,
+        });
     }
 
     fn pan(&mut self, by: egui::Vec2, scrolled: f32, height: f32) {
@@ -372,10 +668,24 @@ impl App {
                 let diamond = corners.map(|v| c + v).to_vec();
                 painter.add(Shape::convex_polygon(diamond, colour, Stroke::NONE));
             } else {
-                painter.rect_filled(bar, 2.0, colour);
+                let pieces = self.pieces(row);
+                if pieces.len() > 1 {
+                    let dashes = Shape::dashed_line(
+                        &[bar.left_center(), bar.right_center()],
+                        Stroke::new(1.5, colour),
+                        3.0,
+                        3.0,
+                    );
+                    painter.extend(dashes);
+                }
+                for (from, to) in pieces {
+                    let (from, to) = (canvas.x(from), canvas.x(to));
+                    let piece = Rect::from_x_y_ranges(from..=to.max(from + 2.0), bar.y_range());
+                    painter.rect_filled(piece, 2.0, colour);
+                }
             }
             painter.text(
-                pos2(bar.right() + 8.0, bar.center().y),
+                pos2(bar.right() + 18.0, bar.center().y),
                 Align2::LEFT_CENTER,
                 &task.name,
                 FontId::proportional(12.0),
@@ -520,5 +830,145 @@ mod tests {
         let row = c.row(c.body.center().y).unwrap();
         let label = h.get_by_label(&format!("Job {}", row + 1)).rect().center().y;
         assert!((label - c.y(row)).abs() < 4.0);
+    }
+
+    /// Presses, moves in steps and lets go, as a hand would.
+    fn drag(h: &mut Harness<App>, places: impl Fn(&Harness<App>) -> (Pos2, Pos2)) {
+        let (from, to) = places(h);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(from));
+        h.event(button(from, true));
+        for i in 1..=5 {
+            h.event(egui::Event::PointerMoved(from.lerp(to, i as f32 / 5.0)));
+        }
+        h.event(button(to, false));
+        h.run_steps(3);
+        assert_eq!(h.state().view.drag, None);
+    }
+    fn bar(h: &Harness<App>, row: usize) -> Rect {
+        h.state().bar(&canvas(h), row).unwrap()
+    }
+    fn house(dir: &TempDir) -> Harness<'static, App> {
+        let mut h = start(dir);
+        menu(&mut h, "Open example");
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn dragging_a_bar_moves_and_stretches_it() {
+        let dir = TempDir::new("chart-drag");
+        let mut h = house(&dir);
+        let monday = h.state().project.start.date();
+        let day = canvas(&h).scale;
+        let start_of = |h: &Harness<App>, row| (h.state().dates_of(row).unwrap().start.date() - monday).num_days();
+
+        let p = bar(&h, 4).center();
+        assert_eq!(start_of(&h, 4), 2);
+        drag(&mut h, |_| (p, p + vec2(day * 5.2, 0.0))); // Wednesday to Monday
+        assert_eq!(start_of(&h, 4), 7);
+        assert_eq!(h.state().project.tasks[4].duration, 3 * 480);
+        drag(&mut h, |h| (bar(h, 4).center(), bar(h, 4).center() + vec2(day * 0.3, 0.0)));
+        assert_eq!(h.state().undo.len(), 1, "a small nudge changes nothing");
+
+        // Roof cannot go before Frame finishes, and says so.
+        let p = bar(&h, 3).center();
+        drag(&mut h, |_| (p, p - vec2(day * 4.0, 0.0)));
+        assert!(h.state().notice.as_ref().unwrap().contains("has to wait"));
+
+        let edge = bar(&h, 0).right_center() - vec2(2.0, 0.0);
+        drag(&mut h, |_| (edge, edge + vec2(day * 2.0, 0.0)));
+        assert_eq!(h.state().project.tasks[0].duration, 4 * 480);
+        let b = bar(&h, 0);
+        drag(&mut h, |_| (b.right_center() - vec2(2.0, 0.0), b.left_center() - vec2(60.0, 0.0)));
+        assert_eq!(h.state().project.tasks[0].duration, 480, "never shorter than a day");
+
+        // Empty chart: the view moves and the project does not.
+        let (before, view) = (h.state().project.clone(), canvas(&h).left);
+        let empty = canvas(&h).body.right_bottom() - vec2(80.0, 40.0);
+        drag(&mut h, |_| (empty, empty - vec2(50.0, 0.0)));
+        assert!(canvas(&h).left > view);
+        assert_eq!(h.state().project, before);
+    }
+
+    #[test]
+    fn links_are_drawn_from_the_dots() {
+        let dir = TempDir::new("chart-link");
+        let mut h = house(&dir);
+        let count = h.state().project.links.len();
+        // Garden's finish to the start and then the finish of Roof.
+        drag(&mut h, |h| (handle(bar(h, 4), true), bar(h, 3).left_center() + vec2(4.0, 0.0)));
+        let last = |h: &Harness<App>| *h.state().project.links.last().unwrap();
+        assert_eq!(last(&h), Link::new(TaskId(5), TaskId(4), LinkKind::FinishToStart));
+        drag(&mut h, |h| (handle(bar(h, 4), true), bar(h, 3).right_center() - vec2(4.0, 0.0)));
+        assert_eq!(last(&h).kind, LinkKind::FinishToFinish);
+        drag(&mut h, |h| (handle(bar(h, 4), false), bar(h, 3).left_center() + vec2(4.0, 0.0)));
+        assert_eq!(last(&h).kind, LinkKind::StartToStart);
+        assert_eq!(h.state().project.links.len(), count + 3);
+
+        // A loop is refused, and letting go over nothing does nothing.
+        drag(&mut h, |h| (handle(bar(h, 3), true), bar(h, 0).left_center() + vec2(4.0, 0.0)));
+        assert!(h.state().notice.as_ref().unwrap().contains("forever"));
+        drag(&mut h, |h| (handle(bar(h, 0), true), canvas(h).body.right_bottom() - vec2(50.0, 50.0)));
+        assert_eq!(h.state().project.links.len(), count + 3);
+    }
+
+    #[test]
+    fn a_task_can_be_split_pulled_apart_and_joined() {
+        let dir = TempDir::new("chart-split");
+        let mut h = house(&dir);
+        let monday = h.state().project.start.date();
+        let on = |h: &Harness<App>, row| -> Vec<(i64, i64)> {
+            let day = |t: Time| (t.date() - monday).num_days();
+            h.state().pieces(row).iter().map(|(a, b)| (day(*a), day(*b))).collect()
+        };
+        // Foundations: Wednesday to Tuesday. Split it on Friday.
+        assert_eq!(on(&h, 1), [(2, 8)]);
+        let splits = h.state().split_at(1, monday + Days::new(4)).unwrap();
+        h.state_mut().edit(|p| p.tasks[1].splits = splits).unwrap();
+        h.run_steps(2);
+        assert_eq!(on(&h, 1), [(2, 3), (7, 9)]);
+        assert_eq!(h.state().split_at(1, monday + Days::new(4)), None, "already split there");
+        assert_eq!(h.state().split_at(1, monday), None, "nothing to cut off");
+
+        let day = canvas(&h).scale;
+        let second = pos2(canvas(&h).x(h.state().pieces(1)[1].0) + 8.0, canvas(&h).y(1));
+        drag(&mut h, |_| (second, second + vec2(day, 0.0)));
+        assert_eq!(on(&h, 1), [(2, 3), (8, 10)]);
+        assert_eq!(h.state().project.tasks[1].duration, 5 * 480, "still five days of work");
+        let edge = bar(&h, 1).right_center() - vec2(2.0, 0.0);
+        drag(&mut h, |_| (edge, edge + vec2(day, 0.0)));
+        assert_eq!(on(&h, 1), [(2, 3), (8, 11)]);
+        assert_eq!(h.state().project.tasks[1].duration, 6 * 480);
+
+        let second = pos2(canvas(&h).x(h.state().pieces(1)[1].0) + 8.0, canvas(&h).y(1));
+        drag(&mut h, |_| (second, second - vec2(day * 4.0, 0.0)));
+        assert_eq!(on(&h, 1).len(), 1, "pushed together again");
+    }
+
+    #[test]
+    fn right_click_menu() {
+        use egui_kittest::kittest::Queryable;
+        let dir = TempDir::new("chart-menu");
+        let mut h = house(&dir);
+        let pos = bar(&h, 1).center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerMoved(pos));
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(5);
+        h.get_by_label_contains("Split at").click();
+        h.run_steps(5);
+        assert_eq!(h.state().pieces(1).len(), 2);
     }
 }

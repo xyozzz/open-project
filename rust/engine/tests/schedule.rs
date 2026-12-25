@@ -322,6 +322,11 @@ fn random_project(r: &mut Random, tasks: u64, links: u64) -> Project {
         let minutes = if r.below(6) == 0 { 0 } else { r.below(3000) as u32 + 1 };
         let mut t = Task::new(TaskId(id), "", minutes);
         t.calendar = Some(CalendarId(r.below(3) + 1));
+        if r.below(3) == 0 {
+            t.splits = [200, 700]
+                .map(|after| Split { after: after + r.below(400) as u32, gap: r.below(900) as u32 })
+                .into();
+        }
         p.tasks.push(t);
     }
     let mut used = std::collections::HashSet::new();
@@ -370,6 +375,30 @@ fn check_float(seeds: std::ops::Range<u64>) {
         assert!(s.tasks.values().any(|t| t.critical), "seed {seed}");
         assert_eq!(schedule(&p).unwrap(), s, "same input, same answer");
     }
+}
+
+#[test]
+fn tsk03_split_tasks_keep_their_work_and_pause_between() {
+    let mut p = project(&[5 * D, D], &[fs(1, 2)]);
+    p.tasks[0].splits = vec![Split { after: 2 * D, gap: D }];
+    let s = schedule(&p).unwrap();
+    let t = get(&s, 1);
+    assert_eq!(t.pieces, [(at(5, 8), at(6, 17)), (at(8, 8), at(12, 17))]);
+    assert_eq!((t.start, t.finish), (at(5, 8), at(12, 17)));
+    assert_eq!(get(&s, 2).start, at(13, 8));
+    let c = Calendar::standard();
+    let work: i64 = t.pieces.iter().map(|(a, b)| c.work_between(*a, *b)).sum();
+    assert_eq!(work, 5 * D as i64);
+    assert_eq!(c.work_between(at(9, 12), at(12, 9)), 5 * 60);
+    assert_eq!(c.work_between(at(12, 9), at(9, 12)), 0);
+
+    // Pauses that no longer fit are ignored, not an error.
+    p.tasks[0].splits =
+        [(2 * D, 0), (2 * D, D), (D, D), (5 * D, D), (9 * D, D)].map(|(after, gap)| Split { after, gap }).into();
+    assert_eq!(schedule(&p).unwrap().tasks, s.tasks);
+    p.tasks[0].duration = D;
+    assert_eq!(get(&schedule(&p).unwrap(), 1).finish, at(5, 17));
+    assert!(get(&schedule(&p).unwrap(), 1).pieces.is_empty());
 }
 
 #[test]

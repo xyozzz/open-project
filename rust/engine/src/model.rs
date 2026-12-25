@@ -29,6 +29,14 @@ pub struct Project {
     pub links: Vec<Link>,
 }
 
+impl Project {
+    /// `None` means the default calendar.
+    pub fn calendar(&self, id: Option<CalendarId>) -> Option<&Calendar> {
+        let id = id.unwrap_or(self.default_calendar);
+        self.calendars.iter().find(|(i, _)| *i == id).map(|(_, c)| c)
+    }
+}
+
 /// A folder of tasks. Its dates come from what is inside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group {
@@ -49,6 +57,17 @@ pub struct Task {
     pub constraint: Constraint,
     /// Only gives a warning when missed; never moves the task.
     pub deadline: Option<Time>,
+    /// Pauses that cut the task into pieces, in order. See `Task::splits_in_use`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<Split>,
+}
+
+/// A pause in a task, in working minutes on its calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Split {
+    /// Work done before the pause, from the start of the task.
+    pub after: u32,
+    pub gap: u32,
 }
 
 impl Task {
@@ -61,7 +80,33 @@ impl Task {
             calendar: None,
             constraint: Constraint::Asap,
             deadline: None,
+            splits: vec![],
         }
+    }
+
+    /// Leaves out pauses that make no sense, such as those past the end of a task that
+    /// has been made shorter.
+    pub fn splits_in_use(&self) -> impl Iterator<Item = Split> {
+        let mut last = 0;
+        self.splits.iter().copied().filter(move |s| {
+            let ok = s.after > last && s.after < self.duration && s.gap > 0;
+            if ok {
+                last = s.after;
+            }
+            ok
+        })
+    }
+
+    /// Each piece as working minutes from the start of the task: when it begins and ends.
+    pub fn pieces(&self) -> Vec<(i64, i64)> {
+        let (mut pieces, mut work, mut paused) = (vec![], 0, 0);
+        for s in self.splits_in_use() {
+            pieces.push((work + paused, s.after as i64 + paused));
+            work = s.after as i64;
+            paused += s.gap as i64;
+        }
+        pieces.push((work + paused, self.duration as i64 + paused));
+        pieces
     }
 }
 

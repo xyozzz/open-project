@@ -134,14 +134,7 @@ impl App {
             }
             Col::Start => {
                 let date = read_date(text).ok_or("Use day/month/year, like 25/12/2026")?;
-                let constraint = match task.constraint {
-                    Constraint::MustStart(t) => Constraint::MustStart(date.and_time(t.time())),
-                    // Midnight, so that it works whatever time the calendar's day starts.
-                    _ => Constraint::StartNoEarlier(date.and_time(NaiveTime::MIN)),
-                };
-                self.edit(|p| p.tasks[row].constraint = constraint)?;
-                self.notice = self.why_not_on(row, date);
-                Ok(())
+                self.set_start(row, date)
             }
             Col::After => {
                 let (id, links) = (task.id, read_links(&self.project, row, text)?);
@@ -152,6 +145,17 @@ impl App {
             }
             Col::Finish | Col::Spare => Ok(()),
         }
+    }
+
+    pub fn set_start(&mut self, row: usize, date: chrono::NaiveDate) -> Result<(), String> {
+        let constraint = match self.project.tasks[row].constraint {
+            Constraint::MustStart(t) => Constraint::MustStart(date.and_time(t.time())),
+            // Midnight, so that it works whatever time the calendar's day starts.
+            _ => Constraint::StartNoEarlier(date.and_time(NaiveTime::MIN)),
+        };
+        self.edit(|p| p.tasks[row].constraint = constraint)?;
+        self.notice = self.why_not_on(row, date);
+        Ok(())
     }
 
     /// Explains a start date that is not the one asked for.

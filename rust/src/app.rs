@@ -162,6 +162,7 @@ impl App {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
         self.link_rows = link_rows(&self.project);
+        self.view.drag = None;
         self.editing = None;
         self.typing_in = None;
     }
@@ -936,6 +937,10 @@ pub mod tests {
         for tab in ["Home", "View", "Project"] {
             click(&mut h, tab);
             h.remove_cursor();
+            if tab == "View" {
+                let app = h.state_mut();
+                app.edit(|p| p.tasks[1].splits = vec![engine::Split { after: 960, gap: 960 }]).unwrap();
+            }
             h.run_steps(5);
             h.render().unwrap().save(to.join(format!("{tab}.png"))).unwrap();
         }

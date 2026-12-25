@@ -56,6 +56,21 @@ impl Calendar {
         }
     }
 
+    /// Working minutes between two moments. Nothing if they are the wrong way round.
+    pub fn work_between(&self, from: Time, to: Time) -> i64 {
+        let (from, to) = (to_minutes(from), to_minutes(to));
+        let mut total = 0;
+        for day in from.div_euclid(DAY)..=to.div_euclid(DAY) {
+            let midnight = day * DAY;
+            for s in self.shifts_on(from_minutes(midnight).date()) {
+                let start = from.max(midnight + s.start as i64);
+                let end = to.min(midnight + s.end as i64);
+                total += (end - start).max(0);
+            }
+        }
+        total
+    }
+
     /// The work on one date, after any exception.
     pub fn shifts_on(&self, date: NaiveDate) -> &[Shift] {
         match self.exceptions.iter().rev().find(|e| (e.from..=e.to).contains(&date)) {
