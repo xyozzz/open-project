@@ -25,6 +25,7 @@ fn link(a: u64, b: u64, kind: LinkKind, lag: i32) -> Link {
 /// Tasks are numbered from 1.
 fn project(durations: &[u32], links: &[Link]) -> Project {
     Project {
+        name: String::new(),
         start: at(5, 8),
         required_finish: None,
         default_calendar: CAL,

@@ -4,7 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-eframe = "0.38.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+eframe = { version = "0.38.1", features = ["persistence"] }
+engine = { path = "engine" }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+egui_kittest = "0.38.1"
 
 [workspace]
 members = ["engine"]

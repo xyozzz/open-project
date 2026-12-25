@@ -1,39 +1,69 @@
 // Stops a console window opening behind the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app;
+mod files;
+
+use chrono::{Days, Local, NaiveDate, NaiveTime};
 use eframe::egui;
+use engine::{Calendar, CalendarId, Link, LinkKind, Project, Task, TaskId};
 
-const TABS: [&str; 6] = ["Home", "View", "Project", "Allocation", "BIM", "Format"];
-
-struct App {
-    tab: &'static str,
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // These do nothing yet.
-                ui.menu_button("File", |ui| {
-                    for item in ["New", "Open", "Save", "Settings"] {
-                        let _ = ui.button(item);
-                    }
-                });
-                for tab in TABS {
-                    ui.selectable_value(&mut self.tab, tab, tab);
-                }
-            });
-        });
+fn blank(name: &str, start: NaiveDate) -> Project {
+    Project {
+        name: name.into(),
+        start: start.and_time(NaiveTime::from_hms_opt(8, 0, 0).expect("a valid time")),
+        required_finish: None,
+        default_calendar: CalendarId(1),
+        calendars: vec![(CalendarId(1), Calendar::standard())],
+        groups: vec![],
+        tasks: vec![],
+        links: vec![],
     }
 }
 
+fn new_project() -> Project {
+    blank("New project", Local::now().date_naive())
+}
+
+/// A small house, starting next Monday.
+fn example() -> Project {
+    let today = Local::now().date_naive();
+    let monday = today.week(chrono::Weekday::Mon).first_day() + Days::new(7);
+    let mut project = blank("Small House", monday);
+    let day = Calendar::standard().day_minutes;
+    let tasks = [
+        ("Site setup", 2),
+        ("Foundations", 5),
+        ("Frame", 4),
+        ("Roof", 3),
+        ("Garden", 3),
+        ("Handover", 0),
+    ];
+    project.tasks =
+        (1..).zip(tasks).map(|(i, (name, days))| Task::new(TaskId(i), name, days * day)).collect();
+    project.links = [(1, 2), (2, 3), (3, 4), (1, 5), (4, 6), (5, 6)]
+        .map(|(a, b)| Link::new(TaskId(a), TaskId(b), LinkKind::FinishToStart))
+        .into();
+    project
+}
+
 fn main() -> eframe::Result {
+    const ID: &str = "open-project";
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_app_id(ID).with_inner_size([1100.0, 700.0]),
+        ..Default::default()
+    };
     eframe::run_native(
-        "Open Project",
-        eframe::NativeOptions::default(),
+        ID,
+        options,
         Box::new(|cc| {
             cc.egui_ctx.set_theme(egui::Theme::Light);
-            Ok(Box::new(App { tab: "Home" }))
+            let dir = eframe::storage_dir(ID).unwrap_or_else(|| std::env::temp_dir().join(ID));
+            let mut app = app::App::new(dir);
+            if let Some(path) = std::env::args_os().nth(1) {
+                app.open(path.as_ref());
+            }
+            Ok(Box::new(app))
         }),
     )
 }

@@ -1,4 +1,5 @@
 use chrono::{DateTime, Datelike, NaiveDate};
+use serde::{Deserialize, Serialize};
 
 use crate::{CalendarId, Error, Time};
 
@@ -8,21 +9,21 @@ const YEARS_AFTER: i64 = 80;
 
 /// A stretch of work within one day, in minutes after midnight. `end` may be 1440.
 /// Split a night shift into one part before midnight and one after.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shift {
     pub start: u16,
     pub end: u16,
 }
 
 /// Replaces the normal week on these dates (inclusive). No shifts means a holiday.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Exception {
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub shifts: Vec<Shift>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Calendar {
     pub name: String,
     /// Monday first.
