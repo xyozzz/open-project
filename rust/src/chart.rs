@@ -54,8 +54,8 @@ pub struct Canvas {
     /// The part with bars, below the dates.
     pub body: Rect,
     /// Where the top of row 0 is, which may be scrolled out of sight.
-    top: f32,
-    left: f64,
+    pub top: f32,
+    pub left: f64,
     pub scale: f32,
 }
 
@@ -219,6 +219,11 @@ impl App {
     }
 
     fn fit(&mut self, width: f32) {
+        (self.view.left, self.view.scale) = self.whole_job(width);
+    }
+
+    /// The left edge and scale that show the whole job in this width.
+    pub fn whole_job(&self, width: f32) -> (f64, f32) {
         let start = self.project.start;
         let mut range = (start, start + chrono::TimeDelta::days(14));
         if let Ok(schedule) = &self.result
@@ -228,12 +233,14 @@ impl App {
             let last = schedule.tasks.values().map(|t| t.finish).max().unwrap_or(start);
             range = (first, last.max(first + chrono::TimeDelta::days(1)));
         }
-        // Room for the last task's name.
-        let (before, after) = (16.0, 110.0);
+        // Room for the name of the task that finishes last.
+        let ends = |t: &&engine::Task| self.result.as_ref().ok().and_then(|s| s.tasks.get(&t.id)).map(|d| d.finish);
+        let last = self.project.tasks.iter().max_by_key(ends).map_or(0, |t| t.name.chars().count());
+        let (before, after) = (16.0, (30.0 + 7.0 * last as f32).clamp(110.0, 260.0).min(width * 0.4));
         let room = (width - before - after).max(50.0);
         let length = (days(range.1) - days(range.0)) as f32;
-        self.view.scale = (room / length).clamp(*SCALES.start(), 60.0);
-        self.view.left = days(range.0) - (before / self.view.scale) as f64;
+        let scale = (room / length).clamp(*SCALES.start(), 60.0);
+        (days(range.0) - (before / scale) as f64, scale)
     }
 
     /// `rows` is where the list drew its rows, and `scrolled` how far down it is.
@@ -616,7 +623,7 @@ impl App {
         self.bar(canvas, row)?.expand(3.0).contains(pos).then_some(row)
     }
 
-    fn draw_chart(&self, ui: &egui::Ui, canvas: &Canvas) {
+    pub fn draw_chart(&self, ui: &egui::Ui, canvas: &Canvas) {
         let body = canvas.body;
         let head = Rect::from_x_y_ranges(body.x_range(), body.top() - HEADER..=body.top());
         let visuals = ui.visuals();

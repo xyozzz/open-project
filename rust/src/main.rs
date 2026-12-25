@@ -9,6 +9,7 @@ mod list;
 mod mistakes;
 mod money;
 mod people;
+mod print;
 mod progress;
 mod text;
 mod views;

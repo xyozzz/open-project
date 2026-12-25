@@ -129,7 +129,7 @@ impl Col {
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
-    fn width(self) -> f32 {
+    pub fn width(self) -> f32 {
         match self {
             Col::Name => 170.0,
             Col::Duration => 70.0,
@@ -217,7 +217,7 @@ impl App {
     pub fn all_columns(&self) -> Vec<Col> {
         Col::ALWAYS.into_iter().chain(self.project.tags.iter().map(|t| Col::Tag(t.id))).collect()
     }
-    fn columns(&self) -> Vec<Col> {
+    pub fn columns(&self) -> Vec<Col> {
         if self.tab == "Allocation" && self.money {
             return vec![Col::Name, Col::Extra, Col::Cost, Col::Spent, Col::Done];
         }

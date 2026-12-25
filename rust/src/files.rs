@@ -63,7 +63,7 @@ fn read(text: &[u8], name: &str) -> Result<Project, String> {
 
 /// Writes a new file beside the old one, then swaps them. If the power goes at any
 /// point, the path holds either the whole old file or the whole new one.
-fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()); // follow links
     let mut name = path.file_name().ok_or(ErrorKind::InvalidFilename)?.to_owned();
     name.push(format!(".{}.tmp", std::process::id()));

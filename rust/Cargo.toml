@@ -7,10 +7,13 @@ edition = "2024"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.38.1", features = ["persistence"] }
 egui_extras = { version = "0.38.1", default-features = false }
+egui_system_font_provider = "0.38.1"
 engine = { path = "engine" }
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+ttf-parser = "0.25.1"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu"] }
@@ -22,17 +25,7 @@ default-members = [".", "engine"]
 # The engine is far too slow unoptimised, even while developing.
 [profile.dev.package.engine]
 opt-level = 2
-
-# So is drawing, which every test of the screens does a lot of.
-[profile.dev.package.egui]
-opt-level = 2
 [profile.dev.package.egui_extras]
-opt-level = 2
-[profile.dev.package.epaint]
-opt-level = 2
-[profile.dev.package.emath]
-opt-level = 2
-[profile.dev.package.ecolor]
 opt-level = 2
 [profile.dev.package.egui_kittest]
 opt-level = 2

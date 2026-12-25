@@ -14,6 +14,7 @@ use crate::list::{Cell, Col, Edit, Row};
 use crate::mistakes::Mistake;
 use crate::money::Cash;
 use crate::people::{Levelling, Needs};
+use crate::print::{PAPERS, open_with_system};
 use crate::text::{DATE, explain, show_links};
 use crate::views::{FilterDates, is_filtering, plain_view};
 use crate::{example, new_project};
@@ -29,6 +30,7 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const SAVE_AS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const PRINT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
 const UNDO_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const REDO_KEY_2: KeyboardShortcut =
@@ -50,13 +52,37 @@ pub enum Pick {
     Open,
     /// Holds the suggested file name.
     Save(String),
+    /// The suggested name, with the ending it must have.
+    Export(String, &'static str),
+}
+
+/// What the chosen file is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Use {
+    Open,
+    Save,
+    Export(Export),
+}
+
+/// Other kinds of file that the job can be written to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Export {
+    Pdf,
+}
+
+impl Export {
+    fn ending(self) -> &'static str {
+        match self {
+            Export::Pdf => "pdf",
+        }
+    }
 }
 
 /// Shows the system's file window and waits for an answer.
 type Picker = Arc<dyn Fn(Pick) -> Option<PathBuf> + Send + Sync>;
 
 struct Picking {
-    saving: bool,
+    use_: Use,
     then: Option<Next>,
     answer: Receiver<Option<PathBuf>>,
 }
@@ -91,6 +117,9 @@ pub struct App {
     pub costs: Vec<f64>,
     pub spent: Vec<f64>,
     pub cash: Option<Cash>,
+    pub print_open: bool,
+    /// Which of the paper sizes to print on.
+    pub paper: usize,
     pub mistakes_open: bool,
     /// Worked out only while its window is open.
     pub mistakes: Option<Vec<Mistake>>,
@@ -170,6 +199,8 @@ impl App {
             costs: vec![],
             spent: vec![],
             cash: None,
+            print_open: false,
+            paper: 1,
             mistakes_open: false,
             mistakes: None,
             needs: None,
@@ -370,7 +401,7 @@ impl App {
     fn save(&mut self, ctx: &egui::Context, then: Option<Next>) {
         self.finish_edit();
         match self.path.clone() {
-            None => self.pick(ctx, true, then),
+            None => self.pick(ctx, Use::Save, then),
             Some(path) => {
                 if self.save_to(path)
                     && let Some(next) = then
@@ -399,7 +430,7 @@ impl App {
                 Ok(project) => self.show_project(project, None),
                 Err(e) => self.error = Some(e),
             },
-            Next::ChooseFile => self.pick(ctx, false, None),
+            Next::ChooseFile => self.pick(ctx, Use::Open, None),
             Next::Open(path) => self.open(&path),
             Next::Quit => {
                 self.quitting = true;
@@ -409,16 +440,21 @@ impl App {
     }
 
     /// Opens the file window on its own thread, so this window keeps responding.
-    fn pick(&mut self, ctx: &egui::Context, saving: bool, then: Option<Next>) {
+    fn pick(&mut self, ctx: &egui::Context, use_: Use, then: Option<Next>) {
         self.finish_edit();
-        let pick = if saving { Pick::Save(file_name(&self.project.name)) } else { Pick::Open };
+        let name = |ending| file_name(&self.project.name, ending);
+        let pick = match use_ {
+            Use::Open => Pick::Open,
+            Use::Save => Pick::Save(name(EXTENSION)),
+            Use::Export(e) => Pick::Export(name(e.ending()), e.ending()),
+        };
         let (send, answer) = channel();
         let (picker, ctx) = (self.picker.clone(), ctx.clone());
         std::thread::spawn(move || {
             let _ = send.send(picker(pick));
             ctx.request_repaint();
         });
-        self.picking = Some(Picking { saving, then, answer });
+        self.picking = Some(Picking { use_, then, answer });
     }
 
     fn finish_picking(&mut self, ctx: &egui::Context) {
@@ -431,24 +467,88 @@ impl App {
                 None
             }
         };
-        let Some(Picking { saving, then, .. }) = self.picking.take() else { return };
+        let Some(Picking { use_, then, .. }) = self.picking.take() else { return };
         let Some(mut path) = answer else { return };
-        if !saving {
-            return self.open(&path);
-        }
-        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case(EXTENSION)) {
-            path.as_mut_os_string().push(format!(".{EXTENSION}"));
+        let ending = match use_ {
+            Use::Open => return self.open(&path),
+            Use::Save => EXTENSION,
+            Use::Export(e) => e.ending(),
+        };
+        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case(ending)) {
+            path.as_mut_os_string().push(format!(".{ending}"));
             // The file window only asked about replacing the name without the ending.
             if path.exists() {
                 self.error = Some(format!("{} already exists. Pick another name.", path.display()));
                 return;
             }
         }
+        if let Use::Export(e) = use_ {
+            return self.export_to(e, &path);
+        }
         if self.save_to(path)
             && let Some(next) = then
         {
             self.run(ctx, next);
         }
+    }
+
+    fn export_to(&mut self, export: Export, path: &Path) {
+        let made = match export {
+            Export::Pdf => self.pdf(PAPERS[self.paper]).map(|pdf| {
+                let pages = if pdf.pages == 1 { "1 page".into() } else { format!("{} pages", pdf.pages) };
+                let more = match pdf.left_out {
+                    0 => String::new(),
+                    n => format!(". Columns that did not fit: {n}. Hide some, or use bigger paper"),
+                };
+                (pdf.bytes, format!(" ({pages}){more}"))
+            }),
+        };
+        let written = made.and_then(|(bytes, more)| match files::write_whole(path, &bytes) {
+            Ok(()) => Ok(format!("Made {}{more}", path.display())),
+            Err(e) => Err(format!("Could not write {}: {e}", path.display())),
+        });
+        match written {
+            Ok(notice) => self.notice = Some(notice),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn print_window(&mut self, ctx: &egui::Context) {
+        if !self.print_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Print").open(&mut open).resizable(false).default_pos([330.0, 130.0]).show(ctx, |ui| {
+            ui.label("Prints the list and chart as they are now, with the same columns and filter.");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Paper");
+                for (i, (name, ..)) in PAPERS.iter().enumerate() {
+                    ui.selectable_value(&mut self.paper, i, *name);
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save as PDF…").clicked() {
+                    self.pick(ctx, Use::Export(Export::Pdf), None);
+                }
+                let help = "Opens the pages in your PDF program, which can print them";
+                if ui.button("Open to print").on_hover_text(help).clicked() {
+                    let folder = self.dir.join("print");
+                    let path = folder.join(file_name(&self.project.name, "pdf"));
+                    match std::fs::create_dir_all(&folder) {
+                        Ok(()) => self.export_to(Export::Pdf, &path),
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                    if self.error.is_none()
+                        && let Err(e) = open_with_system(&path)
+                    {
+                        self.error = Some(format!("No program could open the pages ({e}). Use Save as PDF."));
+                    }
+                }
+            });
+        });
+        self.print_open &= open;
     }
 
     fn back_up(&mut self, ctx: &egui::Context) {
@@ -602,6 +702,7 @@ impl App {
         if ui.is_enabled() {
             self.tags_window(&ctx);
             self.mistakes_window(&ctx);
+            self.print_window(&ctx);
         }
         self.questions(&ctx);
     }
@@ -610,9 +711,11 @@ impl App {
         let pressed = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         // Save as comes first, because Ctrl+S also matches with Shift held.
         if pressed(&SAVE_AS) {
-            self.pick(ctx, true, None);
+            self.pick(ctx, Use::Save, None);
         } else if pressed(&SAVE) {
             self.save(ctx, None);
+        } else if pressed(&PRINT) {
+            self.print_open = true;
         } else if pressed(&OPEN) {
             self.request(ctx, Next::ChooseFile);
         } else if pressed(&NEW) {
@@ -662,7 +765,10 @@ impl App {
                 self.save(&ctx, None);
             }
             if item(ui, "Save as…", &SAVE_AS) {
-                self.pick(&ctx, true, None);
+                self.pick(&ctx, Use::Save, None);
+            }
+            if item(ui, "Print…", &PRINT) {
+                self.print_open = true;
             }
             ui.separator();
             ui.add_enabled(false, egui::Button::new("Settings"))
@@ -773,20 +879,24 @@ impl eframe::App for App {
 }
 
 /// The project name with anything Windows or Linux forbids in file names replaced.
-fn file_name(name: &str) -> String {
+fn file_name(name: &str, ending: &str) -> String {
     let safe: String =
         name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
     // Most systems allow 255 bytes, and saving needs some spare for its temporary file.
     let safe = &safe[..safe.floor_char_boundary(190)];
     let safe = safe.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    format!("{}.{EXTENSION}", if safe.is_empty() { "Project" } else { safe })
+    format!("{}.{ending}", if safe.is_empty() { "Project" } else { safe })
 }
 
 fn system_picker(pick: Pick) -> Option<PathBuf> {
-    let window = rfd::FileDialog::new().add_filter("Open Project", &[EXTENSION]);
+    let window = rfd::FileDialog::new();
+    let own = |w: rfd::FileDialog| w.add_filter("Open Project", &[EXTENSION]);
     match pick {
-        Pick::Open => window.pick_file(),
-        Pick::Save(name) => window.set_file_name(name).save_file(),
+        Pick::Open => own(window).pick_file(),
+        Pick::Save(name) => own(window).set_file_name(name).save_file(),
+        Pick::Export(name, ending) => {
+            window.add_filter(ending.to_uppercase(), &[ending]).set_file_name(name).save_file()
+        }
     }
 }
 
@@ -937,6 +1047,7 @@ pub mod tests {
 
     #[test]
     fn file_names() {
+        let file_name = |name| file_name(name, EXTENSION);
         assert_eq!(file_name("Plot 3/4: \"North\""), "Plot 3-4- -North-.oplan");
         assert_eq!(file_name(" .. "), "Project.oplan");
     }
@@ -998,8 +1109,27 @@ pub mod tests {
     }
 
     #[test]
+    fn print_to_a_file() {
+        let dir = TempDir::new("ui-print");
+        let mut h = start(&dir);
+        assert!(h.state_mut().pdf(PAPERS[0]).is_err(), "nothing to print");
+        menu(&mut h, "Open bigger example");
+        answer(&mut h, Some(dir.0.join("plan")));
+        menu(&mut h, "Print");
+        click(&mut h, "A4");
+        click(&mut h, "Save as PDF…");
+        wait_for_picker(&mut h);
+        assert!(h.state().error.is_none(), "{:?}", h.state().error);
+        let pdf = std::fs::read(dir.0.join("plan.pdf")).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        let notice = h.state().notice.clone().unwrap();
+        assert!(notice.contains("plan.pdf (2 pages)"), "{notice}");
+        assert!(!h.state().unsaved, "printing changes nothing");
+    }
+
+    #[test]
     fn long_project_names_still_make_a_usable_file_name() {
-        let name = file_name(&"Дом ".repeat(200));
+        let name = file_name(&"Дом ".repeat(200), EXTENSION);
         assert!(name.len() <= 200 && name.ends_with("м.oplan"), "{name}");
     }
 
@@ -1081,6 +1211,13 @@ pub mod tests {
         h.remove_cursor();
         h.run_steps(5);
         h.render().unwrap().save(to.join("Money.png")).unwrap();
+        for (name, project) in [("house", files::big_example().unwrap()), ("small", example())] {
+            let app = h.state_mut();
+            app.show_project(project, None);
+            app.tab = "Home";
+            app.edit(|p| p.tasks[0].name = "Расчистка 工地 ✔ site".into()).unwrap();
+            std::fs::write(to.join(format!("{name}.pdf")), app.pdf(PAPERS[1]).unwrap().bytes).unwrap();
+        }
     }
 
     /// Prints the times; the limits are loose, as other work slows the computer down.
