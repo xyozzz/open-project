@@ -2461,6 +2461,7 @@ dependencies = [
  "engine",
  "krilla",
  "rfd",
+ "roxmltree",
  "serde",
  "serde_json",
  "ttf-parser",

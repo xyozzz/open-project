@@ -68,12 +68,16 @@ enum Use {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Export {
     Pdf,
+    MsProject,
+    Csv,
 }
 
 impl Export {
     fn ending(self) -> &'static str {
         match self {
             Export::Pdf => "pdf",
+            Export::MsProject => "xml",
+            Export::Csv => "csv",
         }
     }
 }
@@ -373,7 +377,28 @@ impl App {
         self.copy_due = true;
     }
 
+    /// Files from other programs become a new project, so that the original is not changed.
+    fn bring_in(&mut self, path: &Path) -> Result<(), String> {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let (project, lost) = if has_ending(path, "csv") {
+            crate::sheet::read(&String::from_utf8_lossy(&bytes), &name)?
+        } else {
+            crate::msproject::read(&bytes)?
+        };
+        self.show_project(project, None);
+        self.mark_unsaved();
+        self.notice = Some(format!("Brought in {name}{}", left_out(&lost)));
+        Ok(())
+    }
+
     pub fn open(&mut self, path: &Path) {
+        if has_ending(path, "csv") || has_ending(path, "xml") {
+            if let Err(e) = self.bring_in(path) {
+                self.error = Some(format!("Could not open {}: {e}", path.display()));
+            }
+            return;
+        }
         match files::load(path) {
             Ok(project) => {
                 files::add_recent(&self.dir, &mut self.recent, path);
@@ -502,6 +527,14 @@ impl App {
                 };
                 (pdf.bytes, format!(" ({pages}){more}"))
             }),
+            Export::MsProject => match &self.result {
+                Ok(schedule) => {
+                    let (text, lost) = crate::msproject::write(&self.project, schedule);
+                    Ok((text.into_bytes(), left_out(&lost)))
+                }
+                Err(e) => Err(explain(e, &self.project)),
+            },
+            Export::Csv => Ok((self.csv().into_bytes(), String::new())),
         };
         let written = made.and_then(|(bytes, more)| match files::write_whole(path, &bytes) {
             Ok(()) => Ok(format!("Made {}{more}", path.display())),
@@ -767,6 +800,14 @@ impl App {
             if item(ui, "Save as…", &SAVE_AS) {
                 self.pick(&ctx, Use::Save, None);
             }
+            ui.menu_button("Save for other programs", |ui| {
+                if ui.button("Microsoft Project (XML)…").clicked() {
+                    self.pick(&ctx, Use::Export(Export::MsProject), None);
+                }
+                if ui.button("Spreadsheet (CSV)…").clicked() {
+                    self.pick(&ctx, Use::Export(Export::Csv), None);
+                }
+            });
             if item(ui, "Print…", &PRINT) {
                 self.print_open = true;
             }
@@ -878,6 +919,15 @@ impl eframe::App for App {
     }
 }
 
+fn has_ending(path: &Path, ending: &str) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ending))
+}
+
+/// Says what another program's file had no place for.
+fn left_out(lost: &[String]) -> String {
+    if lost.is_empty() { String::new() } else { format!(". Look at: {}", lost.join("; ")) }
+}
+
 /// The project name with anything Windows or Linux forbids in file names replaced.
 fn file_name(name: &str, ending: &str) -> String {
     let safe: String =
@@ -892,7 +942,12 @@ fn system_picker(pick: Pick) -> Option<PathBuf> {
     let window = rfd::FileDialog::new();
     let own = |w: rfd::FileDialog| w.add_filter("Open Project", &[EXTENSION]);
     match pick {
-        Pick::Open => own(window).pick_file(),
+        Pick::Open => window
+            .add_filter("All it can open", &[EXTENSION, "xml", "csv"])
+            .add_filter("Open Project", &[EXTENSION])
+            .add_filter("Microsoft Project XML", &["xml"])
+            .add_filter("Spreadsheet", &["csv"])
+            .pick_file(),
         Pick::Save(name) => own(window).set_file_name(name).save_file(),
         Pick::Export(name, ending) => {
             window.add_filter(ending.to_uppercase(), &[ending]).set_file_name(name).save_file()
@@ -1125,6 +1180,33 @@ pub mod tests {
         let notice = h.state().notice.clone().unwrap();
         assert!(notice.contains("plan.pdf (2 pages)"), "{notice}");
         assert!(!h.state().unsaved, "printing changes nothing");
+    }
+
+    #[test]
+    fn files_for_other_programs() {
+        let dir = TempDir::new("ui-swap");
+        let mut h = start(&dir);
+        menu(&mut h, "Open bigger example");
+        let count = h.state().project.tasks.len();
+        for (button, name) in [("Microsoft Project (XML)…", "job.xml"), ("Spreadsheet (CSV)…", "job.csv")] {
+            answer(&mut h, Some(dir.0.join("job")));
+            menu(&mut h, "Save for other");
+            click(&mut h, button);
+            wait_for_picker(&mut h);
+            assert!(h.state().error.is_none(), "{:?}", h.state().error);
+            let app = h.state_mut();
+            app.show_project(new_project(), None);
+            app.open(&dir.0.join(name));
+            assert!(app.error.is_none(), "{:?}", app.error);
+            assert_eq!(app.project.tasks.len(), count, "{name}");
+            // It must not be saved over the file it came from.
+            assert!(app.path.is_none() && app.unsaved);
+            h.state_mut().show_project(files::big_example().unwrap(), None);
+            h.run_steps(3);
+        }
+        std::fs::write(dir.0.join("bad.xml"), "<no/>").unwrap();
+        h.state_mut().open(&dir.0.join("bad.xml"));
+        assert!(h.state().error.is_some());
     }
 
     #[test]

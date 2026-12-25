@@ -8,9 +8,11 @@ mod files;
 mod list;
 mod mistakes;
 mod money;
+mod msproject;
 mod people;
 mod print;
 mod progress;
+mod sheet;
 mod text;
 mod views;
 

@@ -1474,7 +1474,6 @@ mod tests {
 
     /// Presses over a thousand random keys, checking that everything still adds up.
     fn press_random_keys(seed: u64) {
-        let dir = TempDir::new(&format!("list-random-{seed}"));
         let mut random = crate::text::tests::Random(seed);
         let words = [
             "Wall", "2", "0", "1", "3SS+1d", "2, 4", "5FF-2d", "1d 4h", "9w", "2000w", "x", "é", " ",
@@ -1485,6 +1484,8 @@ mod tests {
             Key::ArrowRight, Key::Delete, Key::Insert, Key::Home, Key::End, Key::F2, Key::Backspace,
         ];
         for round in 0..3 {
+            // Its own folder, as the app would offer to bring back the last round's work.
+            let dir = TempDir::new(&format!("list-random-{seed}-{round}"));
             let mut h = example(&dir);
             match round {
                 1 => h.state_mut().settings.hidden.clear(), // every column
