@@ -26,7 +26,17 @@ default-members = [".", "engine"]
 # The engine is far too slow unoptimised, even while developing.
 [profile.dev.package.engine]
 opt-level = 2
+
+# So is drawing, which every test of the screens does a lot of.
+[profile.dev.package.egui]
+opt-level = 2
 [profile.dev.package.egui_extras]
+opt-level = 2
+[profile.dev.package.epaint]
+opt-level = 2
+[profile.dev.package.emath]
+opt-level = 2
+[profile.dev.package.ecolor]
 opt-level = 2
 [profile.dev.package.egui_kittest]
 opt-level = 2

@@ -229,6 +229,7 @@ mod tests {
             baselines: vec![],
             resources: vec![],
             currency: "£".into(),
+        guess: crate::usual_guess(),
         };
         let (mut lines, mut depth) = (vec![], 0);
         for c in text.chars().filter(|c| *c != ' ') {

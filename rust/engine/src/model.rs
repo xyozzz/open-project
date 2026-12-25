@@ -48,6 +48,17 @@ pub struct Project {
     /// Written in front of amounts of money.
     #[serde(default = "pounds", skip_serializing_if = "is_pounds")]
     pub currency: String,
+    /// How short and long tasks could turn out, in percent, unless they say so themselves.
+    #[serde(default = "usual_guess", skip_serializing_if = "is_usual_guess")]
+    pub guess: (u16, u16),
+}
+
+pub fn usual_guess() -> (u16, u16) {
+    (90, 130)
+}
+
+fn is_usual_guess(guess: &(u16, u16)) -> bool {
+    *guess == usual_guess()
 }
 
 fn pounds() -> String {
@@ -182,6 +193,9 @@ pub struct Task {
     /// What it has really cost so far, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<f64>,
+    /// The shortest and longest it could take, in working minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(u32, u32)>,
 }
 
 /// What has really happened. Once a task has started, links no longer move it.
@@ -223,6 +237,7 @@ impl Task {
             resources: vec![],
             cost: 0.0,
             spent: None,
+            range: None,
         }
     }
 

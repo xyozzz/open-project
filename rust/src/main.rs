@@ -12,6 +12,7 @@ mod msproject;
 mod people;
 mod print;
 mod progress;
+mod risk;
 mod sheet;
 mod text;
 mod views;
@@ -37,6 +38,7 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         baselines: vec![],
         resources: vec![],
         currency: "£".into(),
+        guess: engine::usual_guess(),
     }
 }
 

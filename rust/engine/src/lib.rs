@@ -6,6 +6,7 @@ pub mod costs;
 mod model;
 pub mod outline;
 pub mod resources;
+pub mod risk;
 mod schedule;
 
 pub use calendar::{Calendar, Exception, Shift};

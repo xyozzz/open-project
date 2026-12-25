@@ -37,11 +37,12 @@ pub enum Col {
     Extra,
     Cost,
     Spent,
+    Range,
     Tag(TagId),
 }
 
 impl Col {
-    pub const ALWAYS: [Col; 16] = [
+    pub const ALWAYS: [Col; 17] = [
         Col::Name,
         Col::Duration,
         Col::Start,
@@ -58,6 +59,7 @@ impl Col {
         Col::Extra,
         Col::Cost,
         Col::Spent,
+        Col::Range,
     ];
 
     /// How saved views remember a column. Never change these.
@@ -79,6 +81,7 @@ impl Col {
             Col::Extra => "extra cost",
             Col::Cost => "cost",
             Col::Spent => "spent",
+            Col::Range => "range",
             Col::Tag(id) => return format!("tag {}", id.0),
         }
         .into()
@@ -105,6 +108,7 @@ impl Col {
             Col::Extra => "Extra cost",
             Col::Cost => "Cost",
             Col::Spent => "Spent",
+            Col::Range => "Could take",
         }
         .into()
     }
@@ -126,6 +130,7 @@ impl Col {
             Col::Extra => "Money on top of the people, machines and materials, such as a fixed price",
             Col::Cost => "Worked out for you: the extra cost, and the people, machines and materials at their prices in the Allocation tab",
             Col::Spent => "What it has really cost so far. Left empty, it is taken from how much is done",
+            Col::Range => "The shortest and longest it could take, like 4d to 8d. Used by the Risk window",
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
@@ -138,7 +143,7 @@ impl Col {
             Col::Slip => 80.0,
             Col::Extra | Col::Cost | Col::Spent => 90.0,
             Col::Who => 190.0,
-            Col::After | Col::Calendar | Col::Tag(_) => 100.0,
+            Col::After | Col::Calendar | Col::Range | Col::Tag(_) => 100.0,
             Col::Spare => 80.0,
         }
     }
@@ -373,6 +378,7 @@ impl App {
             Col::Extra if task.cost == 0.0 => String::new(),
             Col::Extra => show_money(&self.project, task.cost),
             Col::Cost => show_money(&self.project, self.costs[place]),
+            Col::Range => self.show_range(place),
             Col::Spent => task.spent.map(|n| show_money(&self.project, n)).unwrap_or_default(),
             Col::Tag(tag) => {
                 tag_value(&self.project, task, tag).map(|v| v.name.clone()).unwrap_or_default()
@@ -478,6 +484,7 @@ impl App {
             }
             Col::Extra => self.type_cost(place, text),
             Col::Spent => self.type_spent(place, text),
+            Col::Range => self.type_range(place, text),
             Col::Finish | Col::Spare | Col::Slip | Col::Cost => Ok(()),
         }
     }
@@ -714,6 +721,9 @@ impl App {
         ui.separator();
         if button(ui, true, "Find mistakes", "Looks for tasks that are not linked, dates that cannot work and more") {
             self.mistakes_open = !self.mistakes_open;
+        }
+        if button(ui, true, "Risk", "How likely the finish date is, if tasks take less or more time") {
+            self.risk_open = !self.risk_open;
         }
     }
 
@@ -1477,7 +1487,7 @@ mod tests {
         let mut random = crate::text::tests::Random(seed);
         let words = [
             "Wall", "2", "0", "1", "3SS+1d", "2, 4", "5FF-2d", "1d 4h", "9w", "2000w", "x", "é", " ",
-            "01/02/2027", "31/12/2199", "2FS+3d nonstop", "Joiner x2", "£1,200.50", "50",
+            "01/02/2027", "31/12/2199", "2FS+3d nonstop", "Joiner x2", "£1,200.50", "50", "1d to 3d",
         ];
         let keys = [
             Key::Enter, Key::Tab, Key::Escape, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft,

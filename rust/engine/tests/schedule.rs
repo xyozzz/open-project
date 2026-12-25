@@ -40,6 +40,7 @@ fn project(durations: &[u32], links: &[Link]) -> Project {
         baselines: vec![],
         resources: vec![],
         currency: "£".into(),
+        guess: engine::usual_guess(),
     }
 }
 fn small_house() -> Project {
@@ -575,6 +576,40 @@ fn every_penny_of_a_random_job_lands_on_a_day() {
         let (all, days) = (task_costs(&p).iter().sum::<f64>(), by_day(&p, &s).values().sum::<f64>());
         assert!((all - days).abs() < 1e-6, "seed {seed}: {all} {days}");
     }
+}
+
+#[test]
+fn risk_gives_sensible_chances() {
+    use engine::risk::simulate;
+    use std::sync::atomic::AtomicBool;
+    let try_out = |p: &Project| {
+        simulate(p, 400, Duration::from_secs(30), &AtomicBool::new(false)).unwrap().unwrap()
+    };
+    // Nothing can go wrong, so every try is the plan.
+    let mut p = small_house();
+    p.guess = (100, 100);
+    let r = try_out(&p);
+    assert_eq!((r.chance_by(r.planned), r.date_with_chance(0.95)), (1.0, r.planned));
+
+    // One task of 10 days that takes 8 to 16.
+    let mut one = project(&[10 * D], &[]);
+    one.tasks[0].range = Some((8 * D, 16 * D));
+    let r = try_out(&one);
+    assert!((r.chance_by(r.planned) - 0.25).abs() < 0.06, "the part of the triangle before 10");
+    assert!(r.finishes.is_sorted() && r.date_with_chance(0.8) > r.date_with_chance(0.5));
+
+    // Waiting for five such tasks at once is riskier than waiting for one.
+    let mut five = project(&[10 * D; 5], &[]);
+    five.tasks.iter_mut().for_each(|t| t.range = Some((8 * D, 16 * D)));
+    let r5 = try_out(&five);
+    assert!(r5.chance_by(r5.planned) < 0.02);
+    assert_eq!(r5.critical.iter().sum::<u32>() / 400, 1, "one of them is the last each time");
+    assert_eq!(r5.finishes, try_out(&five).finishes, "same job, same answer");
+
+    // What is already finished cannot take longer.
+    one.tasks[0].progress = Progress { percent: 100, started: Some(at(5, 8)), finished: Some(at(16, 17)) };
+    assert_eq!(try_out(&one).chance_by(at(16, 17)), 1.0);
+    assert!(simulate(&five, 400, Duration::from_secs(30), &AtomicBool::new(true)).unwrap().is_none());
 }
 
 #[test]

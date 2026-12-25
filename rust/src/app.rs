@@ -124,6 +124,8 @@ pub struct App {
     pub print_open: bool,
     /// Which of the paper sizes to print on.
     pub paper: usize,
+    pub risk_open: bool,
+    pub risk: crate::risk::Answer,
     pub mistakes_open: bool,
     /// Worked out only while its window is open.
     pub mistakes: Option<Vec<Mistake>>,
@@ -205,6 +207,8 @@ impl App {
             cash: None,
             print_open: false,
             paper: 1,
+            risk_open: false,
+            risk: Default::default(),
             mistakes_open: false,
             mistakes: None,
             needs: None,
@@ -266,6 +270,7 @@ impl App {
         self.after = show_links(&self.project);
         self.needs = None;
         self.mistakes = None;
+        self.risk = Default::default();
         self.costs = engine::costs::task_costs(&self.project);
         let tasks = self.project.tasks.iter().zip(&self.costs);
         self.spent = tasks.map(|(t, cost)| engine::costs::spent(t, *cost)).collect();
@@ -736,6 +741,7 @@ impl App {
             self.tags_window(&ctx);
             self.mistakes_window(&ctx);
             self.print_window(&ctx);
+            self.risk_window(&ctx);
         }
         self.questions(&ctx);
     }
@@ -1293,6 +1299,15 @@ pub mod tests {
         h.remove_cursor();
         h.run_steps(5);
         h.render().unwrap().save(to.join("Money.png")).unwrap();
+        let app = h.state_mut();
+        app.show_project(files::big_example().unwrap(), None);
+        app.tab = "Home";
+        app.risk_open = true;
+        for _ in 0..300 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.render().unwrap().save(to.join("Risk.png")).unwrap();
         for (name, project) in [("house", files::big_example().unwrap()), ("small", example())] {
             let app = h.state_mut();
             app.show_project(project, None);
