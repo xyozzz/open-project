@@ -1,0 +1,109 @@
+{
+ "project": {
+  "start": "2026-01-05",
+  "weekdays": [
+   0,
+   1,
+   2,
+   3,
+   4
+  ],
+  "holidays": [],
+  "tasks": [
+   {
+    "id": 1,
+    "level": 0,
+    "duration": 2
+   },
+   {
+    "id": 2,
+    "level": 0,
+    "duration": 5
+   },
+   {
+    "id": 3,
+    "level": 0,
+    "duration": 4
+   },
+   {
+    "id": 4,
+    "level": 0,
+    "duration": 3
+   },
+   {
+    "id": 5,
+    "level": 0,
+    "duration": 3
+   },
+   {
+    "id": 6,
+    "level": 0,
+    "duration": 0
+   }
+  ],
+  "links": [
+   {
+    "from": 1,
+    "to": 2,
+    "type": "FS",
+    "lag": 0
+   },
+   {
+    "from": 2,
+    "to": 3,
+    "type": "FS",
+    "lag": 0
+   },
+   {
+    "from": 3,
+    "to": 4,
+    "type": "FS",
+    "lag": 0
+   },
+   {
+    "from": 1,
+    "to": 5,
+    "type": "FS",
+    "lag": 0
+   },
+   {
+    "from": 4,
+    "to": 6,
+    "type": "FS",
+    "lag": 0
+   },
+   {
+    "from": 5,
+    "to": 6,
+    "type": "FS",
+    "lag": 0
+   }
+  ]
+ },
+ "expect": {
+  "1": {
+   "es": 0,
+   "ef": 2,
+   "total_float": 0,
+   "free_float": 0
+  },
+  "4": {
+   "es": 11,
+   "ef": 14,
+   "total_float": 0,
+   "free_float": 0
+  },
+  "5": {
+   "es": 2,
+   "ef": 5,
+   "total_float": 9,
+   "free_float": 9
+  },
+  "6": {
+   "es": 14,
+   "ef": 14,
+   "total_float": 0,
+   "free_float": 0
+  }
+ }
+}

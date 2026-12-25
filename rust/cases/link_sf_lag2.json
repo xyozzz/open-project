@@ -1,0 +1,41 @@
+{
+ "project": {
+  "start": "2026-01-05",
+  "weekdays": [
+   0,
+   1,
+   2,
+   3,
+   4
+  ],
+  "holidays": [],
+  "tasks": [
+   {
+    "id": 1,
+    "level": 0,
+    "duration": 5
+   },
+   {
+    "id": 2,
+    "level": 0,
+    "duration": 3
+   }
+  ],
+  "links": [
+   {
+    "from": 1,
+    "to": 2,
+    "type": "SF",
+    "lag": 2
+   }
+  ]
+ },
+ "expect": {
+  "2": {
+   "es": 0,
+   "ef": 3,
+   "total_float": 2,
+   "free_float": 2
+  }
+ }
+}
