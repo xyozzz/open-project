@@ -11,6 +11,7 @@ use engine::{CalendarId, GroupId, Project, ResourceId, Schedule, TaskId, ViewSet
 use crate::files::{self, EXTENSION, Lost, Recovery};
 use crate::chart::View;
 use crate::list::{Cell, Col, Edit, Row};
+use crate::money::Cash;
 use crate::people::{Levelling, Needs};
 use crate::text::{DATE, explain, show_links};
 use crate::views::{FilterDates, is_filtering, plain_view};
@@ -83,6 +84,12 @@ pub struct App {
     /// The dates in the baseline being compared with, and its name.
     pub baseline: HashMap<TaskId, (engine::Time, engine::Time)>,
     pub baseline_shown: Option<String>,
+    /// The Allocation tab shows money, not people.
+    pub money: bool,
+    /// What each task costs in the plan, and what it has cost so far.
+    pub costs: Vec<f64>,
+    pub spent: Vec<f64>,
+    pub cash: Option<Cash>,
     pub needs: Option<Needs>,
     /// The resource whose graph is on show.
     pub resource: Option<ResourceId>,
@@ -155,6 +162,10 @@ impl App {
             baseline_name: String::new(),
             baseline: HashMap::new(),
             baseline_shown: None,
+            money: false,
+            costs: vec![],
+            spent: vec![],
+            cash: None,
             needs: None,
             resource: None,
             levelling: None,
@@ -213,6 +224,9 @@ impl App {
         self.start_text = self.project.start.format(DATE).to_string();
         self.after = show_links(&self.project);
         self.needs = None;
+        self.costs = engine::costs::task_costs(&self.project);
+        let tasks = self.project.tasks.iter().zip(&self.costs);
+        self.spent = tasks.map(|(t, cost)| engine::costs::spent(t, *cost)).collect();
         self.check_view();
         self.refresh_baseline();
         self.refresh_rows();
@@ -554,7 +568,9 @@ impl App {
                     let right = self.view.canvas.map_or(whole.center().x, |c| c.body.left());
                     let left = whole.with_max_x(right - 6.0);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-                        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| self.resource_table(ui));
+                        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                            if self.money { self.money_table(ui) } else { self.resource_table(ui) }
+                        });
                     });
                     whole
                 });
@@ -573,7 +589,7 @@ impl App {
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| self.chart(ui, rows, scrolled));
             if let Some(area) = graph {
-                self.resource_graph(ui, area);
+                if self.money { self.money_graph(ui, area) } else { self.resource_graph(ui, area) }
             }
         }
         if ui.is_enabled() {
@@ -1045,6 +1061,18 @@ pub mod tests {
         h.remove_cursor();
         h.run_steps(5);
         h.render().unwrap().save(to.join("Allocation.png")).unwrap();
+        let app = h.state_mut();
+        app.save_baseline("Agreed".into());
+        app.set_done(0, 100).unwrap();
+        app.type_spent(0, "1500").unwrap();
+        app.set_done(1, 40).unwrap();
+        let date = app.project.start + chrono::TimeDelta::days(8);
+        app.edit(|p| p.progress_date = Some(date)).unwrap();
+        h.set_size(egui::vec2(1300.0, 700.0));
+        click(&mut h, "Money");
+        h.remove_cursor();
+        h.run_steps(5);
+        h.render().unwrap().save(to.join("Money.png")).unwrap();
     }
 
     /// Prints the times; the limits are loose, as other work slows the computer down.

@@ -5,6 +5,7 @@ use eframe::egui;
 use engine::{Baseline, Progress, Task, TaskId, Time};
 
 use crate::app::App;
+use crate::money::read_money;
 
 /// How much of the work in these tasks is done.
 pub fn percent_of(tasks: &[Task]) -> u8 {
@@ -72,6 +73,20 @@ impl App {
         self.edit(|p| p.tasks[place].progress = progress)
     }
 
+    pub fn type_cost(&mut self, place: usize, text: &str) -> Result<(), String> {
+        let typed = if text.is_empty() { Some(0.0) } else { read_money(&self.project, text) };
+        let cost = typed.ok_or("Type an amount like 1200 or 99.50")?;
+        self.edit(|p| p.tasks[place].cost = cost)
+    }
+
+    pub fn type_spent(&mut self, place: usize, text: &str) -> Result<(), String> {
+        let spent = read_money(&self.project, text);
+        if spent.is_none() && !text.is_empty() {
+            return Err("Type an amount like 1200 or 99.50".into());
+        }
+        self.edit(|p| p.tasks[place].spent = spent)
+    }
+
     /// The task's start and finish in the baseline being compared with.
     pub fn baseline_dates(&self, id: TaskId) -> Option<(Time, Time)> {
         self.baseline.get(&id).copied()
@@ -82,6 +97,7 @@ impl App {
         let name = self.settings.baseline.as_ref();
         let chosen = self.project.baselines.iter().find(|b| Some(&b.name) == name);
         self.baseline_shown = name.cloned();
+        self.cash = None;
         self.baseline = chosen
             .map(|b| b.tasks.iter().map(|(id, start, finish)| (*id, (*start, *finish))).collect())
             .unwrap_or_default();
@@ -91,13 +107,14 @@ impl App {
     pub fn save_baseline(&mut self, name: String) {
         let Ok(schedule) = &self.result else { return };
         let tasks = &self.project.tasks;
+        let costs = tasks.iter().map(|t| t.id).zip(self.costs.iter().copied()).collect();
         let tasks = tasks
             .iter()
             .filter_map(|t| schedule.tasks.get(&t.id).map(|d| (t.id, d.start, d.finish)))
             .collect();
         self.try_edit(|p| {
             p.baselines.retain(|b| b.name != name);
-            p.baselines.push(Baseline { name: name.clone(), tasks });
+            p.baselines.push(Baseline { name: name.clone(), tasks, costs });
         });
         self.settings.baseline = Some(name);
     }

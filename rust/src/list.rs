@@ -7,6 +7,7 @@ use engine::outline::{end_of, move_down, move_in, move_out, move_up};
 use engine::{Constraint, Driver, Group, GroupId, Item, Line, Project, TagId, Task, TaskId, Warning};
 
 use crate::app::App;
+use crate::money::show_money;
 use crate::people::show_resources;
 use crate::progress::percent_of;
 use crate::views::{is_filtering, set_tag, tag_value};
@@ -33,11 +34,14 @@ pub enum Col {
     Finished,
     Slip,
     Who,
+    Extra,
+    Cost,
+    Spent,
     Tag(TagId),
 }
 
 impl Col {
-    pub const ALWAYS: [Col; 13] = [
+    pub const ALWAYS: [Col; 16] = [
         Col::Name,
         Col::Duration,
         Col::Start,
@@ -51,6 +55,9 @@ impl Col {
         Col::Finished,
         Col::Slip,
         Col::Who,
+        Col::Extra,
+        Col::Cost,
+        Col::Spent,
     ];
 
     /// How saved views remember a column. Never change these.
@@ -69,6 +76,9 @@ impl Col {
             Col::Finished => "finished",
             Col::Slip => "slip",
             Col::Who => "who",
+            Col::Extra => "extra cost",
+            Col::Cost => "cost",
+            Col::Spent => "spent",
             Col::Tag(id) => return format!("tag {}", id.0),
         }
         .into()
@@ -92,6 +102,9 @@ impl Col {
             Col::Finished => "Finished",
             Col::Slip => "Late by",
             Col::Who => "Who and what",
+            Col::Extra => "Extra cost",
+            Col::Cost => "Cost",
+            Col::Spent => "Spent",
         }
         .into()
     }
@@ -110,6 +123,9 @@ impl Col {
             Col::Finished => "The day it was really finished",
             Col::Slip => "How much later it finishes than in the baseline chosen in the Format tab",
             Col::Who => "Who and what it needs, like Joiner x2, Digger, Concrete 30.\nFor people and machines the number is how many work on it, for materials how much it uses",
+            Col::Extra => "Money on top of the people, machines and materials, such as a fixed price",
+            Col::Cost => "Worked out for you: the extra cost, and the people, machines and materials at their prices in the Allocation tab",
+            Col::Spent => "What it has really cost so far. Left empty, it is taken from how much is done",
             Col::Tag(_) => "Your own label. Type a value, new or used before. Colours are in the Format tab",
         }
     }
@@ -120,13 +136,14 @@ impl Col {
             Col::Start | Col::Finish | Col::Deadline | Col::Started | Col::Finished => 90.0,
             Col::Done => 60.0,
             Col::Slip => 80.0,
+            Col::Extra | Col::Cost | Col::Spent => 90.0,
             Col::Who => 190.0,
             Col::After | Col::Calendar | Col::Tag(_) => 100.0,
             Col::Spare => 80.0,
         }
     }
     fn can_edit(self) -> bool {
-        !matches!(self, Col::Finish | Col::Spare | Col::Slip)
+        !matches!(self, Col::Finish | Col::Spare | Col::Slip | Col::Cost)
     }
 }
 
@@ -148,6 +165,9 @@ pub struct Row {
     pub task: Option<usize>,
     /// How much of a group's work is done.
     percent: u8,
+    /// The tasks inside a group.
+    start: usize,
+    end: usize,
 }
 
 pub struct Edit {
@@ -198,6 +218,9 @@ impl App {
         Col::ALWAYS.into_iter().chain(self.project.tags.iter().map(|t| Col::Tag(t.id))).collect()
     }
     fn columns(&self) -> Vec<Col> {
+        if self.tab == "Allocation" && self.money {
+            return vec![Col::Name, Col::Extra, Col::Cost, Col::Spent, Col::Done];
+        }
         if self.tab == "Allocation" {
             return vec![Col::Name, Col::Who, Col::Duration, Col::Start, Col::Finish];
         }
@@ -223,14 +246,16 @@ impl App {
             if let Some(task) = task {
                 shown_at[task] = Some(self.rows.len());
             }
+            let mut end = tasks;
             let percent = if task.is_none() {
                 let inside = &lines[i..end_of(&lines, i)];
                 let count = inside.iter().filter(|l| matches!(l.item, Item::Task(_))).count();
+                end += count;
                 percent_of(self.project.tasks.get(tasks..tasks + count).unwrap_or_default())
             } else {
                 0
             };
-            self.rows.push(Row { item: line.item, depth: line.depth, line: i, task, percent });
+            self.rows.push(Row { item: line.item, depth: line.depth, line: i, task, percent, start: tasks, end });
             if found.is_none() && matches!(line.item, Item::Group(id) if self.closed.contains(&id)) {
                 skip_to = end_of(&lines, i);
             }
@@ -295,7 +320,13 @@ impl App {
             let schedule = self.result.as_ref().ok();
             let dates = schedule.and_then(|s| s.groups.get(&group.id));
             let units = Units::of(&self.project, None);
+            let inside = self.rows[row].start..self.rows[row].end;
+            let sum = |of: &[f64]| {
+                show_money(&self.project, of.get(inside).unwrap_or_default().iter().sum())
+            };
             return match (col, dates) {
+                (Col::Cost, _) => sum(&self.costs),
+                (Col::Spent, _) => sum(&self.spent),
                 (Col::Name, _) => group.name.clone(),
                 (Col::Duration, Some(d)) => {
                     let work = self.project.calendar(None).map(|c| c.work_between(d.start, d.finish));
@@ -339,6 +370,10 @@ impl App {
                 task.deadline.map(|d| d.format(DATE).to_string()).unwrap_or_default()
             }
             Col::Who => show_resources(&self.project, task),
+            Col::Extra if task.cost == 0.0 => String::new(),
+            Col::Extra => show_money(&self.project, task.cost),
+            Col::Cost => show_money(&self.project, self.costs[place]),
+            Col::Spent => task.spent.map(|n| show_money(&self.project, n)).unwrap_or_default(),
             Col::Tag(tag) => {
                 tag_value(&self.project, task, tag).map(|v| v.name.clone()).unwrap_or_default()
             }
@@ -441,7 +476,9 @@ impl App {
                 }
                 self.set_actual(row, col == Col::Finished, date)
             }
-            Col::Finish | Col::Spare | Col::Slip => Ok(()),
+            Col::Extra => self.type_cost(place, text),
+            Col::Spent => self.type_spent(place, text),
+            Col::Finish | Col::Spare | Col::Slip | Col::Cost => Ok(()),
         }
     }
 
@@ -1437,7 +1474,7 @@ mod tests {
         let mut random = crate::text::tests::Random(seed);
         let words = [
             "Wall", "2", "0", "1", "3SS+1d", "2, 4", "5FF-2d", "1d 4h", "9w", "2000w", "x", "é", " ",
-            "01/02/2027", "31/12/2199", "2FS+3d nonstop",
+            "01/02/2027", "31/12/2199", "2FS+3d nonstop", "Joiner x2", "£1,200.50", "50",
         ];
         let keys = [
             Key::Enter, Key::Tab, Key::Escape, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft,
@@ -1445,6 +1482,11 @@ mod tests {
         ];
         for round in 0..3 {
             let mut h = example(&dir);
+            match round {
+                1 => h.state_mut().settings.hidden.clear(), // every column
+                2 => h.state_mut().tab = "Allocation",
+                _ => {}
+            }
             let original = h.state().project.clone();
             for _ in 0..400 {
                 match random.below(12) {

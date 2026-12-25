@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub const EXTENSION: &str = "oplan";
 const FORMAT: &str = "open-project";
 /// Raise this when older versions of the app could misread the file.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct FileOut<'a> {

@@ -64,7 +64,7 @@ fn days(time: Time) -> f64 {
 }
 
 impl Canvas {
-    fn x(&self, time: Time) -> f32 {
+    pub fn x(&self, time: Time) -> f32 {
         self.body.left() + ((days(time) - self.left) * self.scale as f64) as f32
     }
     pub fn day_x(&self, date: NaiveDate) -> f32 {

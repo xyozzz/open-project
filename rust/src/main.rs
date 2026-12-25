@@ -6,6 +6,7 @@ mod calendars;
 mod chart;
 mod files;
 mod list;
+mod money;
 mod people;
 mod progress;
 mod text;
@@ -31,6 +32,7 @@ fn blank(name: &str, start: NaiveDate) -> Project {
         progress_date: None,
         baselines: vec![],
         resources: vec![],
+        currency: "£".into(),
     }
 }
 
@@ -69,12 +71,14 @@ fn example() -> Project {
         people::set_resources(&mut project, place, wanted);
     }
     for r in &mut project.resources {
-        r.kind = match r.name.as_str() {
-            "Digger" => engine::ResourceKind::Machine,
-            "Concrete" => engine::ResourceKind::Material,
-            _ => r.kind,
+        (r.kind, r.rate) = match r.name.as_str() {
+            "Digger" => (engine::ResourceKind::Machine, 250.0),
+            "Concrete" => (engine::ResourceKind::Material, 110.0),
+            "Joiner" => (r.kind, 220.0),
+            _ => (r.kind, 180.0),
         };
     }
+    project.tasks[3].cost = 2400.0; // tiles at a fixed price
     project
 }
 

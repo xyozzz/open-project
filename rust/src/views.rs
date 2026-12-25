@@ -61,18 +61,29 @@ pub fn set_tag(project: &mut Project, place: usize, tag: TagId, name: &str) {
 }
 
 /// Views that every project has.
-const READY_MADE: [(&str, &[Col]); 2] = [
+const READY_MADE: [(&str, &[Col]); 3] = [
     ("Planning", &[Col::Name, Col::Duration, Col::Start, Col::Finish, Col::After, Col::Spare]),
     (
         "Progress",
         &[Col::Name, Col::Start, Col::Finish, Col::Done, Col::Started, Col::Finished, Col::Slip],
     ),
+    ("Costs", &[Col::Name, Col::Who, Col::Extra, Col::Cost, Col::Spent, Col::Done]),
 ];
 
 /// The view of a project just opened. Columns that few people need start hidden.
 pub fn plain_view() -> ViewSettings {
-    let hidden =
-        [Col::Calendar, Col::Deadline, Col::Done, Col::Started, Col::Finished, Col::Slip, Col::Who];
+    let hidden = [
+        Col::Calendar,
+        Col::Deadline,
+        Col::Done,
+        Col::Started,
+        Col::Finished,
+        Col::Slip,
+        Col::Who,
+        Col::Extra,
+        Col::Cost,
+        Col::Spent,
+    ];
     let hidden = hidden.map(Col::key).into();
     ViewSettings { hidden, ..Default::default() }
 }

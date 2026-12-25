@@ -45,6 +45,21 @@ pub struct Project {
     pub baselines: Vec<Baseline>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Resource>,
+    /// Written in front of amounts of money.
+    #[serde(default = "pounds", skip_serializing_if = "is_pounds")]
+    pub currency: String,
+}
+
+fn pounds() -> String {
+    "£".into()
+}
+
+fn is_pounds(currency: &String) -> bool {
+    *currency == pounds()
+}
+
+fn is_zero(n: &f64) -> bool {
+    *n == 0.0
 }
 
 /// A trade, a person, a machine or a material.
@@ -55,6 +70,9 @@ pub struct Resource {
     pub kind: ResourceKind,
     /// How many there are. Not used for materials.
     pub available: f64,
+    /// What one costs: for each day's work, or for each unit of a material.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rate: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +94,9 @@ pub struct Assignment {
 pub struct Baseline {
     pub name: String,
     pub tasks: Vec<(TaskId, Time, Time)>,
+    /// The planned costs at the time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub costs: Vec<(TaskId, f64)>,
 }
 
 /// A label with values to choose from, such as Trade: Bricklayer, Joiner.
@@ -155,6 +176,12 @@ pub struct Task {
     /// Each resource at most once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Assignment>,
+    /// Money on top of what the resources cost, such as a fixed price.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cost: f64,
+    /// What it has really cost so far, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<f64>,
 }
 
 /// What has really happened. Once a task has started, links no longer move it.
@@ -194,6 +221,8 @@ impl Task {
             tags: vec![],
             progress: Progress::default(),
             resources: vec![],
+            cost: 0.0,
+            spent: None,
         }
     }
 

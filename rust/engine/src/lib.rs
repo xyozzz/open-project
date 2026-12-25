@@ -2,6 +2,7 @@
 //! It has no screens and no files, and it never changes the project it is given.
 
 mod calendar;
+pub mod costs;
 mod model;
 pub mod outline;
 pub mod resources;

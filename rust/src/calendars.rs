@@ -162,6 +162,19 @@ impl App {
             });
             ui.end_row();
 
+            let label = ui.label("Money is in");
+            ui.horizontal(|ui| {
+                let short = |t: &str| t.chars().count() <= 5 && !t.chars().any(|c| c.is_ascii_digit());
+                let shown = self.project.currency.clone();
+                let (typed, response) = live_box(ui, "currency", shown, 40.0, "", short);
+                response.labelled_by(label.id);
+                if let Some(text) = typed {
+                    self.edit_typing("currency", |p| p.currency = text);
+                }
+                ui.weak("Written in front of amounts, like £, $ or €");
+            });
+            ui.end_row();
+
             ui.label("Tasks");
             ui.label(self.project.tasks.len().to_string());
             ui.end_row();

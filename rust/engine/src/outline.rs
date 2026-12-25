@@ -228,6 +228,7 @@ mod tests {
             progress_date: None,
             baselines: vec![],
             resources: vec![],
+            currency: "£".into(),
         };
         let (mut lines, mut depth) = (vec![], 0);
         for c in text.chars().filter(|c| *c != ' ') {

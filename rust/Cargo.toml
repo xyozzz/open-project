@@ -10,7 +10,7 @@ egui_extras = { version = "0.38.1", default-features = false }
 engine = { path = "engine" }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu"] }

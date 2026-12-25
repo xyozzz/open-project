@@ -12,6 +12,7 @@ use engine::{Assignment, Error, Project, Resource, ResourceId, ResourceKind, Tas
 use crate::app::App;
 use crate::calendars::live_box;
 use crate::chart::NORMAL;
+use crate::money::{read_money, show_money};
 use crate::text::{DATE, explain};
 
 const OVER: Color32 = Color32::from_rgb(210, 70, 60);
@@ -86,7 +87,7 @@ pub fn set_resources(project: &mut Project, place: usize, wanted: Vec<(String, f
         let resource = known.unwrap_or_else(|| {
             let id = new_id(project);
             let available = amount.ceil().max(1.0);
-            project.resources.push(Resource { id, name, kind: ResourceKind::Person, available });
+            project.resources.push(Resource { id, name, kind: ResourceKind::Person, available, rate: 0.0 });
             id
         });
         assigned.push(Assignment { resource, amount });
@@ -119,6 +120,13 @@ impl App {
     }
 
     pub fn allocation_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.selectable_value(&mut self.money, false, "People and machines");
+        ui.selectable_value(&mut self.money, true, "Money");
+        ui.separator();
+        if self.money {
+            ui.weak("Type prices under People and machines, and fixed prices as an extra cost in the list");
+            return;
+        }
         self.work_out_needs();
         if ui.button("Add person, machine or material").clicked() {
             self.add_resource();
@@ -151,7 +159,7 @@ impl App {
             .expect("there is always a free number");
         let id = new_id(&self.project);
         self.try_edit(|p| {
-            p.resources.push(Resource { id, name, kind: ResourceKind::Person, available: 1.0 });
+            p.resources.push(Resource { id, name, kind: ResourceKind::Person, available: 1.0, rate: 0.0 });
         });
         self.resource = Some(id);
     }
@@ -235,8 +243,8 @@ impl App {
         }
         let resources = self.project.resources.clone();
         let mut delete = None;
-        egui::Grid::new("resources").striped(true).num_columns(6).show(ui, |ui| {
-            for title in ["Graph", "Name", "Kind", "You have", "Most needed", ""] {
+        egui::Grid::new("resources").striped(true).num_columns(7).show(ui, |ui| {
+            for title in ["Graph", "Name", "Kind", "You have", "Most needed", "Price", ""] {
                 ui.strong(title);
             }
             ui.end_row();
@@ -283,6 +291,17 @@ impl App {
                     let text = egui::RichText::new(show_amount(most));
                     ui.label(if over { text.color(OVER).strong() } else { text });
                 }
+                ui.horizontal(|ui| {
+                    ui.set_min_width(130.0);
+                    let key = format!("resource price {}", r.id.0);
+                    let good = |t: &str| read_money(&self.project, t).is_some();
+                    let shown = show_money(&self.project, r.rate);
+                    let (typed, _) = live_box(ui, &key, shown, 70.0, "", good);
+                    if let Some(n) = typed.and_then(|t| read_money(&self.project, &t)) {
+                        self.change_resource(r.id, "price", |r| r.rate = n);
+                    }
+                    ui.weak(if r.kind == ResourceKind::Material { "each" } else { "a day" });
+                });
                 if ui.small_button("Delete").on_hover_text("Also takes it off every task").clicked() {
                     delete = Some(r.id);
                 }

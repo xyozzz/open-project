@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{Days, NaiveDate, NaiveTime};
 
 use crate::{
-    Constraint, Error, Project, ResourceId, ResourceKind, Schedule, Task, TaskId, Time, schedule,
+    Calendar, Constraint, Error, Project, ResourceId, ResourceKind, Schedule, Task, TaskId, Time, schedule,
 };
 
 /// How much of each resource is needed on each day.
@@ -14,15 +14,8 @@ pub type Usage = HashMap<ResourceId, BTreeMap<NaiveDate, f64>>;
 /// Tiny rounding differences are not an overload.
 const SPARE: f64 = 1e-6;
 
-/// The working minutes of a task on each day.
-fn work_by_day(project: &Project, schedule: &Schedule, task: &Task) -> Vec<(NaiveDate, i64)> {
-    let (Some(dates), Some(calendar)) =
-        (schedule.tasks.get(&task.id), project.calendar(task.calendar))
-    else {
-        return vec![];
-    };
-    let whole = [(dates.start, dates.finish)];
-    let pieces = if dates.pieces.is_empty() { &whole[..] } else { &dates.pieces };
+/// The working minutes on each day between these times.
+pub(crate) fn work_by_day(calendar: &Calendar, pieces: &[(Time, Time)]) -> Vec<(NaiveDate, i64)> {
     let mut days = vec![];
     for (from, to) in pieces {
         let mut day = from.date();
@@ -46,7 +39,14 @@ fn needs(project: &Project, schedule: &Schedule, task: &Task) -> Vec<(ResourceId
         return vec![];
     }
     let day_minutes = project.calendar(None).map_or(480, |c| c.day_minutes.max(1)) as f64;
-    let days = work_by_day(project, schedule, task);
+    let (Some(dates), Some(calendar)) =
+        (schedule.tasks.get(&task.id), project.calendar(task.calendar))
+    else {
+        return vec![];
+    };
+    let whole = [(dates.start, dates.finish)];
+    let pieces = if dates.pieces.is_empty() { &whole[..] } else { &dates.pieces };
+    let days = work_by_day(calendar, pieces);
     let total: i64 = days.iter().map(|d| d.1).sum();
     let mut needs = vec![];
     for a in &task.resources {
@@ -58,11 +58,8 @@ fn needs(project: &Project, schedule: &Schedule, task: &Task) -> Vec<(ResourceId
             };
             needs.push((a.resource, *day, a.amount * share));
         }
-        if days.is_empty()
-            && resource.kind == ResourceKind::Material
-            && let Some(d) = schedule.tasks.get(&task.id)
-        {
-            needs.push((a.resource, d.start.date(), a.amount)); // delivered at a milestone
+        if days.is_empty() && resource.kind == ResourceKind::Material {
+            needs.push((a.resource, dates.start.date(), a.amount)); // delivered at a milestone
         }
     }
     needs

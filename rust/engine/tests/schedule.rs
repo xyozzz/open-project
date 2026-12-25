@@ -34,11 +34,12 @@ fn project(durations: &[u32], links: &[Link]) -> Project {
         tasks: (1..).zip(durations).map(|(i, d)| Task::new(TaskId(i), format!("T{i}"), *d)).collect(),
         links: links.to_vec(),
         outline: vec![],
-            tags: vec![],
-            views: vec![],
-            progress_date: None,
-            baselines: vec![],
-            resources: vec![],
+        tags: vec![],
+        views: vec![],
+        progress_date: None,
+        baselines: vec![],
+        resources: vec![],
+        currency: "£".into(),
     }
 }
 fn small_house() -> Project {
@@ -455,7 +456,7 @@ fn progress_moves_what_is_left() {
 
 fn people(available: f64) -> Resource {
     let (id, name) = (ResourceId(1), "Joiner".into());
-    Resource { id, name, kind: ResourceKind::Person, available }
+    Resource { id, name, kind: ResourceKind::Person, available, rate: 0.0 }
 }
 fn uses(p: &mut Project, task: usize, resource: u64, amount: f64) {
     p.tasks[task].resources.push(Assignment { resource: ResourceId(resource), amount });
@@ -518,6 +519,61 @@ fn levelling_removes_overloads_and_keeps_links() {
             assert!(after.tasks[&t.id].start >= before.tasks[&t.id].start, "only ever later");
         }
         assert!(after.warnings.is_empty());
+    }
+}
+
+#[test]
+fn costs_and_earned_value_worked_out_by_hand() {
+    use engine::costs::{baseline_by_day, by_day, earned, task_costs};
+    let mut p = project(&[2 * D, 3 * D, 0], &[fs(1, 2), fs(2, 3)]);
+    let material = ResourceKind::Material;
+    p.resources = vec![
+        Resource { rate: 200.0, ..people(2.0) },
+        Resource { id: ResourceId(2), kind: material, rate: 10.0, ..people(0.0) },
+    ];
+    uses(&mut p, 0, 1, 2.0);
+    uses(&mut p, 1, 2, 30.0);
+    p.tasks[1].cost = 60.0;
+    p.tasks[2].cost = 40.0;
+    assert_eq!(task_costs(&p), [800.0, 360.0, 40.0]);
+    let s = schedule(&p).unwrap();
+    let money = by_day(&p, &s);
+    let days: Vec<_> = money.iter().map(|(d, n)| (*d, *n)).collect();
+    assert_eq!(
+        days,
+        [(date(5), 400.0), (date(6), 400.0), (date(7), 120.0), (date(8), 120.0), (date(9), 160.0)]
+    );
+
+    let baseline = Baseline {
+        name: String::new(),
+        tasks: p.tasks.iter().map(|t| (t.id, s.tasks[&t.id].start, s.tasks[&t.id].finish)).collect(),
+        costs: p.tasks.iter().map(|t| t.id).zip(task_costs(&p)).collect(),
+    };
+    assert_eq!(baseline_by_day(&p, &baseline), money);
+    p.tasks[0].progress.percent = 100;
+    p.tasks[0].spent = Some(1000.0);
+    p.tasks[1].progress.percent = 50; // so 180 spent, as nobody has said
+    let e = earned(&p, &baseline, at(8, 8));
+    assert_eq!((e.budget, e.planned, e.earned, e.spent), (1200.0, 920.0, 980.0, 1180.0));
+    assert_eq!(e.forecast().unwrap().round(), 1445.0); // 1200 x 1180 / 980
+    assert_eq!(earned(&p, &baseline, at(1, 8)).speed(), None);
+    assert_eq!(earned(&p, &baseline, at(30, 8)).planned, 1200.0);
+}
+
+#[test]
+fn every_penny_of_a_random_job_lands_on_a_day() {
+    use engine::costs::{by_day, task_costs};
+    for seed in 0..60 {
+        let r = &mut Random(seed + 900);
+        let mut p = random_project(r, 15, 12);
+        p.resources = vec![Resource { rate: 187.5, ..people(2.0) }];
+        for t in 0..15 {
+            uses(&mut p, t, 1, r.below(4) as f64);
+            p.tasks[t].cost = r.below(1000) as f64;
+        }
+        let Ok(s) = schedule(&p) else { continue };
+        let (all, days) = (task_costs(&p).iter().sum::<f64>(), by_day(&p, &s).values().sum::<f64>());
+        assert!((all - days).abs() < 1e-6, "seed {seed}: {all} {days}");
     }
 }
 
